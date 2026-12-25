@@ -6,15 +6,9 @@
 from RattleGenerated.Prelude use ThisTarget
 mod Tree {𝓁} ⦃this_target : ThisTarget⦄ where
 from Rattle.hatch.crate.given {𝓁} use
-    tree-chars_same-given, tree-impl-TreeBuilder-active_after_marker-given, tree-impl-TreeBuilder-active_index-given, tree-impl-TreeBuilder-adoption_agency-given, tree-impl-TreeBuilder-appropriate_place-given, tree-impl-TreeBuilder-clear_active_to_marker-given, tree-impl-TreeBuilder-find_end-given, tree-impl-TreeBuilder-find_markers-given, tree-impl-TreeBuilder-generate_all_implied_end_tags_thoroughly-given, tree-impl-TreeBuilder-generate_implied_end_tags-given, tree-impl-TreeBuilder-generate_implied_end_tags_except-given, tree-impl-TreeBuilder-in_scope-given, tree-impl-TreeBuilder-pop_until_html-given, tree-impl-TreeBuilder-pop_until_named-given, tree-impl-TreeBuilder-pop_until_node-given, tree-impl-TreeBuilder-prepare_content_patching-given, tree-impl-TreeBuilder-push_active-given, tree-impl-TreeBuilder-reconstruct_active-given, tree-impl-TreeBuilder-reset_insertion_mode-given, tree-impl-TreeBuilder-stack_index-given, tree-impl-TreeBuilder-tag_in_scope-given, tree-impl-TreeBuilder-template_index-given, tree-tag_is-given
+    tree-impl-TreeBuilder-active_after_marker-given, tree-impl-TreeBuilder-active_index-given, tree-impl-TreeBuilder-adoption_agency-given, tree-impl-TreeBuilder-appropriate_place-given, tree-impl-TreeBuilder-clear_active_to_marker-given, tree-impl-TreeBuilder-find_end-given, tree-impl-TreeBuilder-find_markers-given, tree-impl-TreeBuilder-generate_all_implied_end_tags_thoroughly-given, tree-impl-TreeBuilder-generate_implied_end_tags-given, tree-impl-TreeBuilder-generate_implied_end_tags_except-given, tree-impl-TreeBuilder-in_scope-given, tree-impl-TreeBuilder-pop_until_html-given, tree-impl-TreeBuilder-pop_until_named-given, tree-impl-TreeBuilder-pop_until_node-given, tree-impl-TreeBuilder-prepare_content_patching-given, tree-impl-TreeBuilder-push_active-given, tree-impl-TreeBuilder-reconstruct_active-given, tree-impl-TreeBuilder-reset_insertion_mode-given, tree-impl-TreeBuilder-stack_index-given, tree-impl-TreeBuilder-tag_in_scope-given, tree-impl-TreeBuilder-template_index-given, tree-tag_is-given
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use length, ⊤, ◌-◌, ◌+◌, ◌<◌, ◌≤◌, ◌≡◌
-
-abbrev pub tree-chars_same : tree-chars_same-given
-tree-chars_same = record {
-  loop-i = λ now. ⊤;
-  loop-i-measure = λ now. length now.a - now.i;
-}
 
 abbrev pub tree-impl-TreeBuilder-active_after_marker : tree-impl-TreeBuilder-active_after_marker-given
 tree-impl-TreeBuilder-active_after_marker = record {
@@ -25,7 +19,7 @@ tree-impl-TreeBuilder-active_after_marker = record {
 abbrev pub tree-impl-TreeBuilder-active_index : tree-impl-TreeBuilder-active_index-given
 tree-impl-TreeBuilder-active_index = record {
   loop-i = λ now. ⊤;
-  loop-i-measure = λ now. length now.self.active - now.i;
+  loop-i-measure = λ now. now.i;
 }
 
 abbrev pub tree-impl-TreeBuilder-adoption_agency : tree-impl-TreeBuilder-adoption_agency-given
@@ -135,7 +129,7 @@ tree-impl-TreeBuilder-reset_insertion_mode = record {
 abbrev pub tree-impl-TreeBuilder-stack_index : tree-impl-TreeBuilder-stack_index-given
 tree-impl-TreeBuilder-stack_index = record {
   loop-i = λ now. ⊤;
-  loop-i-measure = λ now. length now.self.open - now.i;
+  loop-i-measure = λ now. now.i;
 }
 
 abbrev pub tree-impl-TreeBuilder-tag_in_scope : tree-impl-TreeBuilder-tag_in_scope-given

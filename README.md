@@ -31,7 +31,7 @@ fn tidy_part(html: &[u8]) -> Result<String, HtmlError> {
 ```
 
 - **hatch is no sanitizer.** It keeps scripts and all else that is dangerous. What it writes [may be read back as another tree](#what-is-not-read-back), in which text has become
-  markup. A program that takes out what it does not trust has to know that list.
+  markup. A program that takes out what it does not trust has to know that part.
 - **Any input gives a tree,** as in a browser, or an error that names a [limit](#limits). Mistakes in the markup are put right in silence.
 - **Proved:** every function ends, does not panic and stays in bounds, whatever it is given. **Only tested:** that the tree is the HTML Standard's, on 9,038 cases. See
   [What is proved](#what-is-proved).
@@ -78,9 +78,11 @@ impl Parser {
 }
 
 pub enum Progress { Token, NeedInput, Script(NodeId), Paused, Done }
-pub enum HtmlError { TooManyNodes, TooDeep, TooManyAttributes, TooMuchPatching, InvalidContext, InvalidNode, Ended, NotAtScript, NotDone, Tree(Exception) }
+pub enum HtmlError { TooManyNodes, TooDeep, TooManyAttributes, TooMuchCopying, TooMuchPatching, InvalidContext, InvalidNode, Ended, NotAtScript, NotDone, Tree(Exception) }
 
 pub const MAX_ATTRIBUTES: usize = 1024;
+pub const MAX_OPEN: usize = 512;
+pub const MAX_COPIED: usize = 16_777_216;
 pub const MAX_PATCHING: usize = 16_777_216;
 pub fn encoding_of_content(content: &str) -> Option<String>;
 
@@ -131,7 +133,7 @@ fn read(dom: &mut Dom, pieces: &[&[u8]]) -> Result<NodeId, HtmlError> {
 | `insert` | At a script: text to be read before the rest, as `document.write` gives it. Until `script_done`, `run` and `step` read that and no further, and then give `NeedInput` |
 | `begin_script` | Makes the place where the parser is one for `insert`, for a script that the program had put off |
 | `open`, `position` | The open elements, outermost first; the line and the column, from 1, of what is read next. A column counts UTF-16 units |
-| `declared_encoding` | The label in the first `meta` that has one. **hatch reads UTF-8 only:** convert other bytes and begin again |
+| `declared_encoding` | The label in the first `meta` that has one that is not empty. **hatch reads UTF-8 only:** convert other bytes and begin again |
 | `left_out` | Nodes that the parser made and found no place for, or took out of the tree, as `<template for>` does. A script may hold them, so they are the program's to release. Until then they count towards the store's limit, and keep `release_tree` from releasing the document. A number may be there twice, and the program may have given a node a place since. `parse` and `parse_fragment` release them |
 | `into_fragment` | The fragment, after `Done`. Before that it releases what was read, and gives `NotDone`: so give up a fragment by it too |
 
@@ -161,23 +163,45 @@ The HTML Standard writes these so that reading gives another tree. **Text can be
 trees that are read back differently. From `<form><math><mtext></form><form><mglyph><style></math><img src=x>` it makes a `style` with a text in it, and no image. Written and read
 again, that has an `img` element: a form within a form is dropped, so that `style` is MathML's, whose text is markup.
 
+**The list is what is known, and may not be all.** A program that has to be sure does not write the tree that it has looked at. It reads the text that it will pass on, looks at that tree,
+and passes on the text itself, as it was read; and whoever reads that has to read it in the same context, with scripting on or off as it was then.
+
 | In the tree | Read back |
 |---|---|
-| A comment with `-->` in it, a processing instruction with `>` | Ends there, and the rest is markup |
-| A text in `script`, `style` or another element whose text is written as it is, with that element's end tag in it | The element ends there, and the rest is markup |
-| A name of an element or attribute that markup cannot give | Something else |
-| Text that is `noscript`'s, if one side has scripting on and the other not | Markup, or text |
-| Elements within each other as no markup gives them: `p` in `p`, a form in a form, `a` in `a`. The parser makes some of these itself, from tags in the wrong order | Beside each other, or fewer |
-| A line break at the start of `pre`, `textarea` or `listing` | Gone |
+| **What ends early** | **The rest is markup** |
+| A comment with `-->` or `--!>` in it, or one that begins with `>` or `->` | It ends there |
+| A processing instruction with `>` in it | It ends there |
+| A text in `script`, `style`, `xmp`, `iframe`, `noembed`, `noframes` or `noscript` with that element's end tag in it | The element ends there |
+| A name of an element or attribute with white space, `/`, `>` or `=` in it, an empty one, or one of an element that does not begin with an ASCII letter | Other names, or text |
+| **What changes** | |
+| A carriage return, in a text or a value. **The parser itself makes one of `&#13;`** | A line feed |
+| U+0000 | Nothing, or U+FFFD |
+| U+FEFF at the start of all that is written, given to `parse` or `feed` as bytes | Nothing: it is taken for a byte order mark |
+| Half of a surrogate pair, by `write` | U+FFFD |
+| A line break at the start of `pre`, `textarea` or `listing` | Nothing |
 | Texts beside each other, an empty text, CDATA | One text, none, a text |
-| A doctype's identifiers, and with them the quirks mode | Gone |
-| What comes after `plaintext` | Its text |
+| White space at the start of a processing instruction's data | Nothing |
+| A processing instruction whose target is `xml`, `xml-stylesheet` or no name of ASCII letters, digits, `-` and `_` | A comment |
+| A doctype's identifiers, and with them the quirks mode; white space and capital letters in its name; a doctype within an element | Nothing; a shorter name, small letters; nothing |
+| Capital letters in the name of an element or attribute; the element `image` | Small ones, but for the names that SVG and MathML write so; `img` |
+| Two attributes that are written alike, such as `xml:lang` with and without a namespace | The first |
+| The namespace of an attribute of an HTML element; that of an element of SVG or MathML that is not in an `svg` or a `math`; any other namespace | None; HTML's |
+| What is in `noscript`, if only one side has scripting on; what comes after `plaintext` | Text for markup, or markup for text; its text |
+| **What is not written** | |
+| Children of a void element such as `br`. Children of a `template` itself, beside its contents | Nothing |
+| **What markup has no place for** | |
+| Elements within each other that end each other: `p` in `p`, `a` in `a`, `li` in `li`, a heading in a heading, a form in a form, a button in a button, HTML in SVG, and others. **The parser itself makes some of these,** from tags in the wrong order | Beside each other, or fewer |
+| A text or an element in a table beside its rows and cells | Before the table |
+| Parts of a table outside of a table; `html`, `head` or `body` within an element | Their contents alone |
+| A table without `tbody`; a document without `html`, `head` or `body`; white space before `head` | With them; without it |
+| `<template for>` whose place is in the tree too | It fills the place |
+| Trees over a [limit](#limits) | An error |
 
 ## Errors
 
 | `HtmlError` | When |
 |---|---|
-| `TooManyNodes`, `TooDeep`, `TooManyAttributes`, `TooMuchPatching` | A [limit](#limits) is reached |
+| `TooManyNodes`, `TooDeep`, `TooManyAttributes`, `TooMuchCopying`, `TooMuchPatching` | A [limit](#limits) is reached |
 | `InvalidContext` | The context is no element and no template's contents; or `into_fragment` of a parser for a document |
 | `InvalidNode` | The number names no node; or, for a parser, no HTML document; or, for writing, an `Attr` |
 | `Ended` | Input after `end` |
@@ -193,14 +217,16 @@ An error holds nothing of the input.
 |---|---|---|
 | Nodes: 100,000 in a store | `TooManyNodes` | Yours to choose, by `Dom::with_limit` |
 | Depth: 256 ancestors | `TooDeep` | nest's. Browsers put deeper elements beside each other instead |
-| Templates within templates: 256 | `TooDeep` | Each template's contents begin a depth of their own |
+| Elements open at once: 512 | `TooDeep` | Each template's contents begin a depth of their own, and this bounds them together |
 | Attributes of an element: 1,024 | `TooManyAttributes` | **The whole parse ends there, not only the tag.** Doubled ones count, and so do those that later `<html>` and `<body>` tags add |
+| What copies of formatting elements hold: 16,777,216 characters for one parser | `TooMuchCopying` | In `<b><p>1</b>2` the `b` is made twice, with all its attributes. The names and values count, and 32 for each attribute |
 | Nodes looked at for the places of `<template for>`: 16,777,216 for one parser | `TooMuchPatching` | |
 
 - **The length of the input has no limit:** count what you feed.
-- **Few bytes can make many nodes:** 1.7 kB of `<p><b id=1>x</p>`, each with another `id`, make 5,254. Only the limit on nodes bounds that.
+- **Few bytes can make many nodes:** 1.7 kB of `<p><b id=1>x</p>`, each with another `id`, make 5,254. The limits on nodes and on copies bound that.
 - **Memory:** 4 bytes for each character that is not read yet, and the tree. What was read is let go.
-- **Time** grows with the input, and for each token with the depth. On one ordinary machine, with proofs off:
+- **Time** grows with the input, and for each token with the depth. Each attribute of a tag is compared with those before it. `insert` copies all input that is not read yet, so many
+  calls before a long rest cost the product of the two. On one ordinary machine, with proofs off:
 
   | Input | Time |
   |---|---|
@@ -208,7 +234,8 @@ An error holds nothing of the input.
   | 49,000 templates beside each other | 0.06 s |
   | 49,000 elements in a table that have to go before it | 0.3 s |
   | `<b><div>`, 99,000 elements and `</b>`, which moves them all | 1.3 s |
-  | Templates that look for places until the limit | 0.3 s |
+  | 250 `<b>` within each other with 1,024 attributes each, 1.6 MB | 0.7 s |
+  | Copies of formatting elements, or templates that look for places, until the limit | 0.5 s, 0.3 s |
 
   The third and the fourth grow with the square of the number, since the children of a node are a plain list. The limit on nodes bounds them too.
 
@@ -244,7 +271,7 @@ use a `Parser`.
 - That pieces give what the whole gives: those tokens and trees are also read a character or a byte at a time, and one hard document is cut at each byte.
 - That the parser comes to the end. It counts its steps, and would give `Tree(Exception::Corrupt)` if they ran out.
 
-`tools/mutants.sh` breaks hatch in 105 places, one at a time, and a test or a case fails for each.
+`tools/mutants.sh` breaks hatch in 112 places, one at a time, and a test or a case fails for each.
 
 Rattle is experimental research software: a proof is checked by that toolchain, under the assumptions that the toolchain's proof report
 states. A program built with proofs off has only the tests.

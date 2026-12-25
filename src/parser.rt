@@ -340,7 +340,7 @@ impl Parser {
         let mut content: Option<&[u32]> = None;
         let mut says_type = false;
         for a in &tag.attributes {
-            if tag_is(&a.name, b"charset") {
+            if tag_is(&a.name, b"charset") && a.value.len() > 0 {
                 self.encoding = Some(string(&a.value));
                 return;
             }
@@ -419,13 +419,15 @@ fn encoding_label(content: &[u32]) -> Option<Vec<u32>> {
                 Charset::BeforeValue
             } else if c == 0x22 || c == 0x27 {
                 Charset::Quoted(c)
+            } else if c == 0x3B {
+                return None;
             } else {
                 label.push(c);
                 Charset::Unquoted
             },
             Charset::Quoted(quote) => {
                 if c == quote {
-                    return Some(label);
+                    return if label.len() > 0 { Some(label) } else { None };
                 }
                 label.push(c);
                 at
@@ -506,7 +508,7 @@ fn fragment_parser(dom: &mut Dom, context: NodeId, target: NodeId, options: Opti
     let is_template = e.is_html(b"template");
     let root = made(dom.create_element(temp, Namespace::Html, None, name::ascii(b"html")))?;
     insert(dom, root, temp, None)?;
-    parser.tree.open.push(root);
+    parser.tree.push_open(root)?;
     parser.tree.redirect.push((root, Location { parent: fragment, before: None }));
     if is_template {
         parser.tree.template_modes.push(Mode::InTemplate);
@@ -595,8 +597,12 @@ pub fn parse(dom: &mut Dom, html: &[u8]) -> Result<NodeId, HtmlError> {
 pub fn parse_fragment(dom: &mut Dom, context: NodeId, html: &[u8]) -> Result<NodeId, HtmlError> {
     let (first, live) = (dom.capacity(), dom.live());
     let mut parser = Parser::for_fragment(dom, context, Options::new())?;
-    match finish(dom, &mut parser, html) {
+    let result = match finish(dom, &mut parser, html) {
         Ok(()) => parser.into_fragment(dom),
+        Err(error) => Err(error),
+    };
+    match result {
+        Ok(fragment) => Ok(fragment),
         Err(error) => {
             undo(dom, first, live);
             Err(error)

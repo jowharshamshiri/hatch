@@ -8,7 +8,7 @@
 #![total]
 
 use hatch::tokenizer::{Text, Token, Tokenizer};
-use hatch::{HtmlError, MAX_ATTRIBUTES, MAX_PATCHING, Options, Parser, Progress, encoding_of_content, parse, parse_fragment, write,
+use hatch::{HtmlError, MAX_ATTRIBUTES, MAX_COPIED, MAX_OPEN, MAX_PATCHING, Options, Parser, Progress, encoding_of_content, parse, parse_fragment, write,
     write_children, write_children_utf16, write_utf16};
 use nest::name::DomString;
 use nest::node::{Dom, NodeId};
@@ -38,7 +38,7 @@ pub fn pieces(dom: &mut Dom, document: NodeId, input: &[u8]) -> Result<DomString
     parser.feed_str("text")?;
     parser.feed_utf16(&[0x78])?;
     parser.end();
-    let mut fuel = MAX_PATCHING;
+    let mut fuel = MAX_PATCHING.saturating_add(MAX_COPIED).saturating_add(MAX_OPEN);
     while fuel > 0 {
         fuel -= 1;
         match parser.step(dom)? {

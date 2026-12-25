@@ -5,7 +5,7 @@
 //! `conformance/`.
 
 use crate::tokenizer::{Text, Token, Tokenizer};
-use crate::{HtmlError, MAX_ATTRIBUTES, Options, Parser, Progress, encoding_of_content, parse, parse_fragment, write, write_children,
+use crate::{HtmlError, MAX_ATTRIBUTES, MAX_OPEN, Options, Parser, Progress, encoding_of_content, parse, parse_fragment, write, write_children,
     write_children_utf16, write_utf16};
 use nest::name::{self, DomString, Namespace};
 use nest::node::{Attribute, Dom, Kind, MAX_DEPTH, Mode, NodeId, ScriptState};
@@ -750,19 +750,59 @@ fn looking_for_places_has_an_end() {
 
 #[test]
 #[partial]
-fn templates_within_templates_have_a_limit() {
-    // Each has a tree of its own, so that nest's limit on depth does not hold for them.
+fn open_elements_have_a_limit_over_all_templates() {
+    // A template's contents are a tree of their own, so that nest's limit on depth does not hold for them. `html` and `head` are open too.
+    let most = MAX_OPEN.saturating_sub(2);
     let mut dom = Dom::new();
-    let document = parse(&mut dom, &times(b"<template>", MAX_DEPTH)).ok().unwrap();
+    let document = parse(&mut dom, &times(b"<template>", most)).ok().unwrap();
     // `<html><head>`, the tags of each, and `</head><body></body></html>`.
-    assert!(write(&dom, document).ok().unwrap().len() == MAX_DEPTH.saturating_mul(21).saturating_add(39));
+    assert!(write(&dom, document).ok().unwrap().len() == most.saturating_mul(21).saturating_add(39));
     assert!(dom.release_tree(document) == Ok(true) && dom.live() == 0);
-    assert!(parse(&mut dom, &times(b"<template>", MAX_DEPTH.saturating_add(1))) == Err(HtmlError::TooDeep) && dom.live() == 0);
-    assert!(parse(&mut dom, &times(b"<template>", 49_000)) == Err(HtmlError::TooDeep) && dom.live() == 0);
+    assert!(parse(&mut dom, &times(b"<template>", most.saturating_add(1))) == Err(HtmlError::TooDeep) && dom.live() == 0);
+    let mut html: Vec<u8> = Vec::new();
+    for _ in 0..3 {
+        html.extend_from_slice(b"<template>");
+        html.extend_from_slice(&times(b"<div>", 200));
+    }
+    assert!(parse(&mut dom, &html) == Err(HtmlError::TooDeep) && dom.live() == 0);
     // As many as a store holds beside each other.
     let document = parse(&mut dom, &times(b"<template></template>", 49_000)).ok().unwrap();
     assert!(write(&dom, document).ok().unwrap().len() == 1_029_039);
     assert!(dom.release_tree(document) == Ok(true) && dom.live() == 0);
+}
+
+#[test]
+#[partial]
+fn copies_of_formatting_elements_have_a_limit() {
+    // Each paragraph gets a copy of the `b`, with its value of 100,000 characters: 167 of them are within the limit.
+    let mut html: Vec<u8> = Vec::new();
+    html.extend_from_slice(b"<p><b a=");
+    html.extend_from_slice(&times(b"x", 100_000));
+    html.push(b'>');
+    let mut more: Vec<u8> = Vec::new();
+    more.extend_from_slice(&html);
+    html.extend_from_slice(&times(b"<p>x</p>", 167));
+    more.extend_from_slice(&times(b"<p>x</p>", 168));
+    let mut dom = Dom::new();
+    assert!(parse(&mut dom, &html).is_ok());
+    let live = dom.live();
+    assert!(parse(&mut dom, &more) == Err(HtmlError::TooMuchCopying) && dom.live() == live);
+    // The attributes count beside what is in them: 1,000 with names and no values are over 35,000.
+    let mut html = String::from("<p><b");
+    html.push_str(&attributes(1000));
+    html.push_str(">");
+    for _ in 0..480 {
+        html.push_str("<p>x</p>");
+    }
+    assert!(parse(&mut dom, html.as_bytes()) == Err(HtmlError::TooMuchCopying) && dom.live() == live);
+}
+
+#[test]
+#[partial]
+fn formatting_elements_are_alike_in_any_order_of_attributes() {
+    // Of four alike the first is forgotten, so that the next paragraph has three; of four that differ in a value, none.
+    assert!(body(b"<p><b a b=1><b b=1 a><b a b=1><b b=1 a></p>x") == "<p><b a=\"\" b=\"1\"><b b=\"1\" a=\"\"><b a=\"\" b=\"1\"><b b=\"1\" a=\"\"></b></b></b></b></p><b b=\"1\" a=\"\"><b a=\"\" b=\"1\"><b b=\"1\" a=\"\">x</b></b></b>");
+    assert!(body(b"<p><b a><b a=1><b a><b a></p>x").ends_with("</p><b a=\"\"><b a=\"1\"><b a=\"\"><b a=\"\">x</b></b></b></b>"));
 }
 
 #[test]
@@ -845,22 +885,143 @@ fn what_is_written() {
     }
 }
 
+/// The outline of what is written of `node`, read within a `div`: of what the fragment has, each a space less deep.
+#[partial]
+fn read_back(dom: &mut Dom, node: NodeId) -> String {
+    let markup = write(dom, node).ok().unwrap();
+    let document = dom.create_document(true, b"text/html").ok().unwrap();
+    let div = dom.create_element(document, Namespace::Html, None, u("div")).ok().unwrap();
+    let fragment = parse_fragment(dom, div, markup.as_bytes()).ok().unwrap();
+    let mut out = String::new();
+    for line in outline(dom, fragment).strip_prefix(".\n").unwrap().lines() {
+        out.push_str(line.strip_prefix(' ').unwrap_or(line));
+        out.push('\n');
+    }
+    out
+}
+
+/// An element of HTML with children.
+#[partial]
+fn element(dom: &mut Dom, document: NodeId, local: &str, children: &[NodeId]) -> NodeId {
+    let element = dom.create_element(document, Namespace::Html, None, u(local)).ok().unwrap();
+    for &child in children {
+        dom.insert(child, element, None, false).ok().unwrap();
+    }
+    element
+}
+
 #[test]
 #[partial]
-fn what_is_not_read_back() {
-    // Each line of the README's list.
-    assert!(body(b"<pre>\n\nx</pre>") == "<pre>\nx</pre>" && body(b"<pre>\nx</pre>") == "<pre>x</pre>");
+fn texts_that_are_not_read_back() {
+    // The README's list: what ends early, and characters.
+    let mut dom = Dom::new();
+    let d = dom.create_document(true, b"text/html").ok().unwrap();
+    for (data, expected) in [("a--><b>", "!a\n<b\n \"-->\n"), ("a--!><b>", "!a\n<b\n \"-->\n"), ("><b>", "!\n<b\n \"-->\n"), ("-><b>", "!\n<b\n \"-->\n"),
+        ("a\r\nb", "!a\nb\n"), ("\0", "!\u{fffd}\n")]
+    {
+        let comment = dom.create_comment(d, u(data)).ok().unwrap();
+        assert!(read_back(&mut dom, comment) == expected);
+    }
+    for (target, data, expected) in [("a", "b><i>", "?a b\n<i\n \"?>\n"), ("a", " b", "?a b\n"), ("xml", "b", "!?xml b?\n"), ("XML-stylesheet", "", "!?XML-stylesheet ?\n"),
+        ("a:b", "c", "!?a:b c?\n"), ("\u{e9}", "c", "!?\u{e9} c?\n")]
+    {
+        let instruction = dom.create_processing_instruction(d, u(target), u(data)).ok().unwrap();
+        assert!(read_back(&mut dom, instruction) == expected);
+    }
+    // In text, a carriage return, U+0000, nothing, and a mark at the start of all that is written.
+    for (data, expected) in [("a\rb", "\"a\nb\n"), ("a\0b", "\"ab\n"), ("", ""), ("\u{feff}a", "\"a\n"), ("a\u{feff}", "\"a\u{feff}\n")] {
+        let text = dom.create_text(d, u(data)).ok().unwrap();
+        assert!(read_back(&mut dom, text) == expected);
+    }
+    // The parser itself makes the return.
+    assert!(body(b"a&#13;b<i title='&#13;'>") == "a\rb<i title=\"\r\"></i>");
+    let texts = [dom.create_text(d, u("a")).ok().unwrap(), dom.create_text(d, u("b")).ok().unwrap()];
+    let two = element(&mut dom, d, "i", &texts);
+    assert!(read_back(&mut dom, two) == "<i\n \"ab\n");
+    let xml = dom.create_document(false, b"application/xml").ok().unwrap();
+    let cdata = dom.create_cdata(xml, u("<")).ok().unwrap();
+    assert!(read_back(&mut dom, cdata) == "\"<\n");
+    // Raw text with an end tag in it.
+    let text = dom.create_text(d, u("</style><b>")).ok().unwrap();
+    let style = element(&mut dom, d, "style", &[text]);
+    assert!(read_back(&mut dom, style) == "<style\n<b\n");
+    // A line break at the start.
+    for local in ["pre", "listing", "textarea"] {
+        let text = dom.create_text(d, u("\nx")).ok().unwrap();
+        let pre = element(&mut dom, d, local, &[text]);
+        assert!(write(&dom, pre).ok().unwrap().contains(">\nx<"));
+        assert!(read_back(&mut dom, pre).ends_with("\n \"x\n"));
+    }
+    let doctype = dom.create_doctype(d, u("A b"), u("p"), u("s")).ok().unwrap();
+    assert!(again(write(&dom, doctype).ok().unwrap().as_bytes()).starts_with("<!DOCTYPE a>"));
+    // Nor is there a doctype within an element.
+    assert!(read_back(&mut dom, doctype) == "");
+}
+
+#[test]
+#[partial]
+fn elements_that_are_not_read_back() {
+    let mut dom = Dom::new();
+    let d = dom.create_document(true, b"text/html").ok().unwrap();
+    // Names.
+    for (local, expected) in [("B", "<b\n"), ("a b", "<a b=\n"), ("image", "<img\n"), ("1", "\"<1>\n!1\n")] {
+        let node = element(&mut dom, d, local, &[]);
+        assert!(read_back(&mut dom, node) == expected);
+    }
+    for (local, expected) in [("A", "<i a=v\n"), ("a b", "<i a= b=v\n"), ("a/b", "<i a= b=v\n"), ("a><s b", "<i a=\n <s b=v\n"), ("a=b", "<i a=b=\"v\"\n"), ("", "<i =\"v\"=\n")] {
+        let node = element(&mut dom, d, "i", &[]);
+        dom.append_attribute(node, Attribute::new(Namespace::None, None, u(local), u("v"))).ok().unwrap();
+        assert!(read_back(&mut dom, node) == expected);
+    }
+    // Two attributes that are written alike, and one whose namespace HTML does not give.
+    let node = element(&mut dom, d, "i", &[]);
+    dom.append_attribute(node, Attribute::new(Namespace::Xml, Some(u("xml")), u("lang"), u("1"))).ok().unwrap();
+    dom.append_attribute(node, Attribute::new(Namespace::None, None, u("xml:lang"), u("2"))).ok().unwrap();
+    let markup = write(&dom, node).ok().unwrap();
+    let document = parse(&mut dom, markup.as_bytes()).ok().unwrap();
+    let read = dom.element(child(&dom, part(&dom, document, 1), 0)).ok().unwrap();
+    assert!(read.attributes.len() == 1 && read.attributes.first().unwrap().namespace == Namespace::None);
+    // Namespaces: an element of SVG alone, one of no known namespace, and one of HTML within SVG.
+    for namespace in [Namespace::Svg, Namespace::from_url(&u("urn:x"))] {
+        let node = dom.create_element(d, namespace, None, u("g")).ok().unwrap();
+        let markup = write(&dom, node).ok().unwrap();
+        let document = parse(&mut dom, markup.as_bytes()).ok().unwrap();
+        assert!(dom.element(child(&dom, part(&dom, document, 1), 0)).ok().unwrap().namespace == Namespace::Html);
+    }
+    let svg = dom.create_element(d, Namespace::Svg, None, u("svg")).ok().unwrap();
+    let div = element(&mut dom, d, "div", &[]);
+    dom.append_child(div, svg).ok().unwrap();
+    assert!(read_back(&mut dom, svg) == "<svg\n<div\n");
+    // Children that are not written.
+    let text = dom.create_text(d, u("x")).ok().unwrap();
+    let br = element(&mut dom, d, "br", &[text]);
+    assert!(read_back(&mut dom, br) == "<br\n");
+    let text = dom.create_text(d, u("x")).ok().unwrap();
+    let template = element(&mut dom, d, "template", &[text]);
+    assert!(read_back(&mut dom, template) == "<template\n .\n");
+    // Places that markup does not give: a text in a table, elements within each other, and what markup puts in between.
+    let text = dom.create_text(d, u("x")).ok().unwrap();
+    let table = element(&mut dom, d, "table", &[text]);
+    assert!(read_back(&mut dom, table) == "\"x\n<table\n");
+    for (outer, inner, expected) in [("p", "p", "<p\n<p\n<p\n"), ("a", "a", "<a\n<a\n"), ("form", "form", "<form\n"), ("button", "button", "<button\n<button\n"),
+        ("li", "li", "<li\n<li\n"), ("h1", "h2", "<h1\n<h2\n"), ("select", "input", "<select\n<input\n"), ("div", "td", "<div\n"),
+        ("table", "tr", "<table\n <tbody\n  <tr\n"), ("div", "body", "<div\n")]
+    {
+        let inside = element(&mut dom, d, inner, &[]);
+        let node = element(&mut dom, d, outer, &[inside]);
+        assert!(read_back(&mut dom, node) == expected);
+    }
+    // A template that has found no place finds one when it is read.
+    let html = "<p><?marker name='a'?></p><template for=\"a\">x</template>";
+    assert!(body(html.as_bytes()) == "<p>x</p>");
+    // `plaintext` never ends, and the parser itself nests forms and links.
+    let text = dom.create_text(d, u("x")).ok().unwrap();
+    let plain = element(&mut dom, d, "plaintext", &[text]);
+    assert!(read_back(&mut dom, plain) == "<plaintext\n \"x</plaintext>\n");
     assert!(body(b"<form id=a><div></form><form id=b><input>") == "<form id=\"a\"><div><form id=\"b\"><input></form></div></form>");
     assert!(body(b"<form id=a><div><form id=b><input></form></div></form>") == "<form id=\"a\"><div><input></div></form>");
     assert!(body(b"<a>x<table><a>y") == "<a>x<a>y</a><table></table></a>");
     assert!(body(b"<a>x<a>y</a><table></table></a>") == "<a>x</a><a>y</a><table></table>");
-    let mut dom = Dom::new();
-    let document = dom.create_html_document(None).ok().unwrap();
-    let context = part(&dom, document, 1);
-    let comment = dom.create_comment(document, u("--><img src=x>")).ok().unwrap();
-    let markup = write(&dom, comment).ok().unwrap();
-    let fragment = parse_fragment(&mut dom, context, markup.as_bytes()).ok().unwrap();
-    assert!(dom.node(child(&dom, fragment, 1)).ok().unwrap().is_html_element(b"img"));
 }
 
 #[test]
@@ -878,7 +1039,7 @@ fn text_can_be_read_back_as_markup() {
 #[test]
 #[partial]
 fn a_declared_encoding_is_told() {
-    let cases: [(&[u8], Option<&str>); 8] = [
+    let cases: [(&[u8], Option<&str>); 9] = [
         (b"<meta charset=windows-1252><meta charset=utf-8><p>x", Some("windows-1252")),
         (b"<meta http-equiv=Content-Type content='text/html; charset=big5'>", Some("big5")),
         (b"<meta content='cchArset  = \"big5\" x' http-equiv=content-type>", Some("big5")),
@@ -887,6 +1048,7 @@ fn a_declared_encoding_is_told() {
         (b"<meta http-equiv=refresh content='charset=big5'>", None),
         (b"<meta http-equiv=content-type content='charset big5'>", None),
         (b"<p>x", None),
+        (b"<meta charset=''><meta charset=big5>", Some("big5")),
     ];
     for (html, expected) in cases {
         let mut dom = Dom::new();
@@ -898,7 +1060,9 @@ fn a_declared_encoding_is_told() {
         assert!(parser.declared_encoding() == expected);
     }
     assert!(encoding_of_content("text/html; charset='\u{e9}'").as_deref() == Some("\u{e9}"));
-    assert!(encoding_of_content("text/html").is_none());
+    for none in ["text/html", "charset=;x", "charset=", "charset= ;x", "charset=''"] {
+        assert!(encoding_of_content(none).is_none());
+    }
 }
 
 #[test]

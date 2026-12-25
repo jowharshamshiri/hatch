@@ -116,6 +116,12 @@ mutant point-encoding trees tree.rt 'if is_html_encoding(&utf16(&a.value)) {' 'i
 mutant point-lookup rules_that_few_cases_reach tree.rt 'return Ok(self.integration_points.binary_search(&node).is_ok());' 'return Ok(self.integration_points.first() == Some(&node));'
 mutant template-lookup rules_that_few_cases_reach tree.rt '                low = middle + 1;' '                high = middle;'
 mutant too-deep a_deep_document_is_refused_and_leaves_nothing tree.rt '.saturating_add(tall) > MAX_DEPTH {' '.saturating_add(tall) > MAX_DEPTH + 1 {'
+mutant open-limit open_elements_have_a_limit_over_all_templates tree.rt 'if self.open.len() >= MAX_OPEN {' 'if self.open.len() > MAX_OPEN {'
+mutant copy-limit copies_of_formatting_elements_have_a_limit tree.rt '        self.copying -= cost;' ''
+mutant copy-attributes copies_of_formatting_elements_have_a_limit tree.rt 'cost.saturating_add(ATTRIBUTE_COST)' 'cost'
+mutant ark-sorted formatting_elements_are_alike_in_any_order_of_attributes tree.rt '        out.sort_unstable();' ''
+mutant ark-attributes formatting_elements_are_alike_in_any_order_of_attributes tree.rt 'if same_element && *other_sorted == sorted {' 'if same_element {'
+mutant innermost trees tree.rt 'if self.open.get(i) == Some(&node) {' 'if false {'
 mutant too-many-nodes a_full_store_is_refused_and_leaves_nothing tree.rt 'Err(Exception::ResourceLimit) => Err(HtmlError::TooManyNodes),' 'Err(Exception::ResourceLimit) => Err(HtmlError::TooDeep),'
 mutant patching-limit looking_for_places_has_an_end tree.rt '        self.patching -= 1;' ''
 mutant patching-nested a_template_fills_the_place_of_its_name tree.rt 'nesting = nesting.saturating_add(1);' ''
@@ -150,7 +156,6 @@ mutant caption-marker trees modes.rt '                self.active.push(Entry::Ma
                 self.mode = Mode::InCaption;' '                self.insert_html_element(dom, t)?;
                 self.mode = Mode::InCaption;'
 mutant template-col trees modes.rt 'Tok::Start(t) if tag_is(&t.name, b"col") => Ok(self.switch_template_mode(Mode::InColumnGroup)),' 'Tok::Start(t) if tag_is(&t.name, b"col") => Ok(self.switch_template_mode(Mode::InTable)),'
-mutant template-limit templates_within_templates_have_a_limit modes.rt 'if self.template_modes.len() >= MAX_DEPTH {' 'if self.template_modes.len() > MAX_DEPTH {'
 mutant template-loose a_template_fills_the_place_of_its_name modes.rt '                        self.loose.push(template);' ''
 mutant merge-limit an_element_has_so_many_attributes modes.rt 'if attributes.len() >= MAX_ATTRIBUTES {' 'if false {'
 mutant merge-present trees modes.rt '                    present = true;' ''
@@ -194,6 +199,8 @@ mutant ended a_step_is_one_token parser.rt '        if self.input.is_closed() {
 mutant flush a_reference_waits_only_while_it_can_go_on parser.rt '            None => {
                 self.tree.flush_pending_text(dom)?;' '            None => {'
 mutant encoding-first a_declared_encoding_is_told parser.rt '        if self.encoding.is_some() {' '        if false {'
+mutant encoding-semicolon a_declared_encoding_is_told parser.rt '} else if c == 0x3B {' '} else if false {'
+mutant encoding-empty a_declared_encoding_is_told parser.rt 'if tag_is(&a.name, b"charset") && a.value.len() > 0 {' 'if tag_is(&a.name, b"charset") {'
 mutant encoding-pragma a_declared_encoding_is_told parser.rt '        if says_type {' '        if true {'
 
 # Writing.

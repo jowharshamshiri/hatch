@@ -33,6 +33,14 @@ pub use write::{write, write_children, write_children_utf16, write_utf16};
 /// How many attributes an element may have. A tag's count with those of a name that it has already.
 pub const MAX_ATTRIBUTES: usize = 1024;
 
+/// How many elements may be open at once. The contents of a template are a tree of their own, whose depth begins again, and this bounds
+/// them together.
+pub const MAX_OPEN: usize = 512;
+
+/// How much the copies may hold that one parser makes of formatting elements, such as `b` in `<b><p></b>`: the characters of the names and
+/// values of their attributes, and 32 for each attribute.
+pub const MAX_COPIED: usize = 16_777_216;
+
 /// How many nodes one parser may look at for the places that `<template for>` fills.
 pub const MAX_PATCHING: usize = 16_777_216;
 

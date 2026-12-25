@@ -12,10 +12,12 @@ use std::fmt::{self, Display, Formatter};
 pub enum HtmlError {
     /// The store has as many nodes as `Dom::with_limit` allows it.
     TooManyNodes,
-    /// A node would have more than nest's `MAX_DEPTH` ancestors, or so many templates would be within each other.
+    /// A node would have more than nest's `MAX_DEPTH` ancestors, or more than [`MAX_OPEN`](crate::MAX_OPEN) elements would be open.
     TooDeep,
     /// An element would have more than [`MAX_ATTRIBUTES`](crate::MAX_ATTRIBUTES) attributes.
     TooManyAttributes,
+    /// The copies that misnested formatting elements need would hold more than [`MAX_COPIED`](crate::MAX_COPIED).
+    TooMuchCopying,
     /// Looking for the places that `<template for>` fills took more than [`MAX_PATCHING`](crate::MAX_PATCHING) steps.
     TooMuchPatching,
     /// The context is no element and no template's contents, or the parser is none for a fragment.
@@ -38,6 +40,7 @@ impl Display for HtmlError {
             HtmlError::TooManyNodes => "the document has more nodes than the store may hold",
             HtmlError::TooDeep => "the document's elements are nested too deep",
             HtmlError::TooManyAttributes => "an element has too many attributes",
+            HtmlError::TooMuchCopying => "the document needs too many copies of its formatting elements",
             HtmlError::TooMuchPatching => "the document's templates look for too many places to fill",
             HtmlError::InvalidContext => "the context is no element and no template's contents",
             HtmlError::InvalidNode => "the number names no node that the call is for",
