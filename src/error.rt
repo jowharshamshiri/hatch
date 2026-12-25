@@ -1,0 +1,58 @@
+// Copyright 2026 The hatch contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Why a parse stops, or a call is refused.
+
+use nest::node::Exception;
+use std::error::Error;
+use std::fmt::{self, Display, Formatter};
+
+/// What is wrong. It never holds any of the input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HtmlError {
+    /// The store has as many nodes as `Dom::with_limit` allows it.
+    TooManyNodes,
+    /// A node would have more than nest's `MAX_DEPTH` ancestors, or so many templates would be within each other.
+    TooDeep,
+    /// An element would have more than [`MAX_ATTRIBUTES`](crate::MAX_ATTRIBUTES) attributes.
+    TooManyAttributes,
+    /// Looking for the places that `<template for>` fills took more than [`MAX_PATCHING`](crate::MAX_PATCHING) steps.
+    TooMuchPatching,
+    /// The context is no element and no template's contents, or the parser is none for a fragment.
+    InvalidContext,
+    /// The number names no node, or one that the call is not for.
+    InvalidNode,
+    /// The input was ended before.
+    Ended,
+    /// The parser is not at a script.
+    NotAtScript,
+    /// The parser has not come to the end of its input.
+    NotDone,
+    /// nest refused a change: the program has changed the tree in a way that the parser cannot go on from.
+    Tree(Exception),
+}
+
+impl Display for HtmlError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            HtmlError::TooManyNodes => "the document has more nodes than the store may hold",
+            HtmlError::TooDeep => "the document's elements are nested too deep",
+            HtmlError::TooManyAttributes => "an element has too many attributes",
+            HtmlError::TooMuchPatching => "the document's templates look for too many places to fill",
+            HtmlError::InvalidContext => "the context is no element and no template's contents",
+            HtmlError::InvalidNode => "the number names no node that the call is for",
+            HtmlError::Ended => "the input was ended before",
+            HtmlError::NotAtScript => "the parser is not at a script",
+            HtmlError::NotDone => "the parser has not come to the end of its input",
+            HtmlError::Tree(_) => "the tree does not take what the parser puts into it",
+        })
+    }
+}
+
+impl Error for HtmlError {}
+
+impl From<Exception> for HtmlError {
+    fn from(error: Exception) -> HtmlError {
+        HtmlError::Tree(error)
+    }
+}

@@ -1,0 +1,972 @@
+// Copyright 2026 The hatch contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The can's own tests: the parser in pieces and at scripts, fragments, limits, and what is written. The standard's many cases are in
+//! `conformance/`.
+
+use crate::tokenizer::{Text, Token, Tokenizer};
+use crate::{HtmlError, MAX_ATTRIBUTES, Options, Parser, Progress, encoding_of_content, parse, parse_fragment, write, write_children,
+    write_children_utf16, write_utf16};
+use nest::name::{self, DomString, Namespace};
+use nest::node::{Attribute, Dom, Kind, MAX_DEPTH, Mode, NodeId, ScriptState};
+use std::string::String;
+use std::vec::Vec;
+
+/// UTF-16 of a text.
+#[partial]
+fn u(text: &str) -> DomString {
+    text.encode_utf16().collect()
+}
+
+/// `text`, `count` times.
+fn times(text: &[u8], count: usize) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    for _ in 0..count {
+        out.extend_from_slice(text);
+    }
+    out
+}
+
+#[partial]
+fn child(dom: &Dom, node: NodeId, index: usize) -> NodeId {
+    *dom.node(node).ok().unwrap().children.get(index).unwrap()
+}
+
+/// The `head` or the `body` of a document that has both and a doctype or none.
+#[partial]
+fn part(dom: &Dom, document: NodeId, index: usize) -> NodeId {
+    child(dom, dom.document_element(document).ok().unwrap().unwrap(), index)
+}
+
+/// Every node under `root`, a line for each with its depth, so that two trees are alike if their lines are.
+#[partial]
+fn outline(dom: &Dom, root: NodeId) -> String {
+    let mut out = String::new();
+    let mut work: Vec<(NodeId, usize)> = Vec::new();
+    work.push((root, 0));
+    while let Some((id, depth)) = work.pop() {
+        let node = dom.node(id).ok().unwrap();
+        for _ in 0..depth {
+            out.push(' ');
+        }
+        match &node.kind {
+            Kind::Element(e) => {
+                out.push('<');
+                out.push_str(&String::from_utf16_lossy(&e.qualified_name()));
+                for a in &e.attributes {
+                    out.push(' ');
+                    out.push_str(&String::from_utf16_lossy(&a.qualified_name()));
+                    out.push('=');
+                    out.push_str(&String::from_utf16_lossy(&a.value));
+                }
+                if let Some(contents) = e.template_contents {
+                    work.push((contents, depth.saturating_add(1)));
+                }
+            }
+            Kind::Text(data) => {
+                out.push('"');
+                out.push_str(&String::from_utf16_lossy(data));
+            }
+            Kind::Comment(data) => {
+                out.push('!');
+                out.push_str(&String::from_utf16_lossy(data));
+            }
+            Kind::ProcessingInstruction { target, data, .. } => {
+                out.push('?');
+                out.push_str(&String::from_utf16_lossy(target));
+                out.push(' ');
+                out.push_str(&String::from_utf16_lossy(data));
+            }
+            Kind::Doctype { name, .. } => {
+                out.push_str("doctype ");
+                out.push_str(&String::from_utf16_lossy(name));
+            }
+            _ => out.push('.'),
+        }
+        out.push('\n');
+        for &c in node.children.iter().rev() {
+            work.push((c, depth.saturating_add(1)));
+        }
+    }
+    out
+}
+
+/// Reads `pieces` as one document.
+#[partial]
+fn in_pieces(dom: &mut Dom, pieces: &[&[u8]], options: Options) -> NodeId {
+    let document = dom.create_document(true, b"text/html").ok().unwrap();
+    let mut parser = Parser::new(document, options);
+    let mut given = 0;
+    loop {
+        match parser.run(dom).ok().unwrap() {
+            Progress::Script(_) => parser.script_done().ok().unwrap(),
+            Progress::Done => return document,
+            Progress::NeedInput => {
+                match pieces.get(given) {
+                    Some(piece) => parser.feed(piece).ok().unwrap(),
+                    None => parser.end(),
+                }
+                given = given.saturating_add(1);
+            }
+            Progress::Token | Progress::Paused => panic!("neither was asked for"),
+        }
+    }
+}
+
+/// What a document of `html` is when it is written again.
+#[partial]
+fn again(html: &[u8]) -> String {
+    let mut dom = Dom::new();
+    let document = parse(&mut dom, html).ok().unwrap();
+    write(&dom, document).ok().unwrap()
+}
+
+/// The body's markup in a document of `html`.
+#[partial]
+fn body(html: &[u8]) -> String {
+    let mut dom = Dom::new();
+    let document = parse(&mut dom, html).ok().unwrap();
+    write_children(&dom, part(&dom, document, 1)).ok().unwrap()
+}
+
+/// `html` read in the context of an element `local`, and written again.
+#[partial]
+fn within(namespace: Namespace, local: &[u8], html: &[u8]) -> String {
+    let mut dom = Dom::new();
+    let document = dom.create_html_document(None).ok().unwrap();
+    let context = dom.create_element(document, namespace, None, name::ascii(local)).ok().unwrap();
+    let fragment = parse_fragment(&mut dom, context, html).ok().unwrap();
+    assert!(dom.node(context).ok().unwrap().children.len() == 0);
+    assert!(dom.node(fragment).ok().unwrap().document == document);
+    write(&dom, fragment).ok().unwrap()
+}
+
+#[test]
+#[partial]
+fn a_document_is_read_and_written() {
+    assert!(again(b"<p>Hi") == "<html><head></head><body><p>Hi</p></body></html>");
+    assert!(again(b"") == "<html><head></head><body></body></html>");
+    assert!(again(b"<!DOCTYPE html><title>a</title><b><i>x</b>y</i>") == "<!DOCTYPE html><html><head><title>a</title></head><body><b><i>x</i></b><i>y</i></body></html>");
+    assert!(body(b"<table>x<tr><td>1</table>") == "x<table><tbody><tr><td>1</td></tr></tbody></table>");
+}
+
+#[test]
+#[partial]
+fn rules_that_few_cases_reach() {
+    // The adoption agency goes through eight blocks, and an `a` is left. It comes after the `b` that was made, so that the text gets
+    // another `a`.
+    let mut html = String::from("<a><b>");
+    for part in ["<div>", "</a>", "</div>"] {
+        for _ in 0..if part == "</a>" { 1 } else { 9 } {
+            html.push_str(part);
+        }
+    }
+    html.push_str("x");
+    assert!(body(html.as_bytes()).ends_with("</div><a>x</a></b>"));
+    // No end tag of HTML closes an element from within SVG's `desc`.
+    assert!(body(b"<span><svg><desc></span>x") == "<span><svg><desc>x</desc></svg></span>");
+    // Each `annotation-xml` takes HTML or not by its own encoding.
+    let math = "<math><annotation-xml encoding=\"text/html\"><p>1</p></annotation-xml><annotation-xml encoding=\"text/html\"><p>2</p></annotation-xml></math>";
+    assert!(body(math.as_bytes()) == math);
+    // Each of several templates fills its own place.
+    let html = b"<p><?marker name='a'?>, <?marker name='b'?>, <?marker name='c'?></p><template>0</template><template for=c>3</template><template for=a>1</template><template for=b>2</template><template>4</template>";
+    assert!(body(html) == "<p>1, 2, 3</p><template>0</template><template>4</template>");
+}
+
+/// The README's first example.
+fn tidy(html: &[u8]) -> Result<String, HtmlError> {
+    let mut dom = Dom::new();
+    let document = crate::parse(&mut dom, html)?;
+    dom.take_effects();
+    crate::write(&dom, document)
+}
+
+/// The README's second example.
+fn tidy_part(html: &[u8]) -> Result<String, HtmlError> {
+    let mut dom = Dom::new();
+    let document = dom.create_document(true, b"text/html")?;
+    let div = dom.create_element(document, Namespace::Html, None, name::ascii(b"div"))?;
+    let fragment = crate::parse_fragment(&mut dom, div, html)?;
+    dom.take_effects();
+    crate::write(&dom, fragment)
+}
+
+/// The README's example of pieces.
+#[partial]
+fn read(dom: &mut Dom, pieces: &[&[u8]]) -> Result<NodeId, HtmlError> {
+    let document = dom.create_document(true, b"text/html")?;
+    let mut parser = Parser::new(document, Options::new());
+    let mut rest = pieces.iter();
+    loop {
+        match parser.run(dom)? {
+            Progress::NeedInput => match rest.next() {
+                Some(bytes) => parser.feed(bytes)?,
+                None => parser.end(),
+            },
+            Progress::Script(_) => parser.script_done()?,
+            Progress::Done => return Ok(document),
+            Progress::Token | Progress::Paused => {}
+        }
+        dom.take_effects();
+    }
+}
+
+#[test]
+#[partial]
+fn the_readmes_examples_are_right() {
+    assert!(tidy(b"<p>Hi").ok().unwrap() == "<html><head></head><body><p>Hi</p></body></html>");
+    assert!(tidy_part(b"<p>One<p>Two & <b>more").ok().unwrap() == "<p>One</p><p>Two &amp; <b>more</b></p>");
+    let mut dom = Dom::new();
+    let document = read(&mut dom, &[b"<body><scr", b"ipt>x</script><p>y"]).ok().unwrap();
+    assert!(write_children(&dom, part(&dom, document, 1)).ok().unwrap() == "<script>x</script><p>y</p>");
+    // What the README says of few bytes and many nodes.
+    let mut html: Vec<u8> = Vec::new();
+    for i in 0..100 {
+        html.extend_from_slice(b"<p><b id=");
+        html.extend_from_slice(i.to_string().as_bytes());
+        html.extend_from_slice(b">x</p>");
+    }
+    let mut dom = Dom::new();
+    parse(&mut dom, &html).ok().unwrap();
+    assert!(html.len() == 1690 && dom.live() == 5254);
+}
+
+/// Input whose reading waits in each way that it can: a BOM, CR LF, characters of two, three and four bytes, character references with
+/// and without a semicolon, tags, comments, a processing instruction, and the end tag of a script.
+const HARD: &[u8] = b"\xef\xbb\xbf<!DOCTYPE html>\r\n<title>A &amp; B</title>\r\r\n<script>a</scrip></script\r\n><p class=x id='\xc3\xa9'>caf\xc3\xa9 \xe2\x82\xac \xf0\x9f\x98\x80 &notin; &notit; &#x41;&#66<!-- c --!><?pi a?>\r\n<textarea>\r\n</textare></textarea><![CDATA[x]]><svg><![CDATA[x]]]></svg><table><tr><td>1</table>\xf0\x9f";
+
+#[test]
+#[partial]
+fn input_cut_anywhere_gives_the_same_tree() {
+    let mut whole = Dom::new();
+    let document = in_pieces(&mut whole, &[HARD], Options::new());
+    let expected = outline(&whole, document);
+    assert!(expected.contains("\"caf\u{e9} \u{20ac} \u{1f600} \u{2209} \u{ac}it; AB"));
+    assert!(expected.starts_with(".\n doctype html\n"));
+    assert!(expected.contains("\"a</scrip>\n"));
+    assert!(expected.contains("\"\u{fffd}\n"));
+    let one = parse(&mut whole, HARD).ok().unwrap();
+    assert!(outline(&whole, one) == expected);
+    for cut in 0..HARD.len() {
+        let mut dom = Dom::new();
+        let (before, after) = HARD.split_at(cut);
+        let document = in_pieces(&mut dom, &[before, after], Options::new());
+        assert!(outline(&dom, document) == expected);
+    }
+    // The BOM is in three pieces here.
+    let bytes: Vec<&[u8]> = HARD.chunks(1).collect();
+    let mut dom = Dom::new();
+    let document = in_pieces(&mut dom, &bytes, Options::new());
+    assert!(outline(&dom, document) == expected);
+}
+
+#[test]
+#[partial]
+fn long_input_in_pieces_is_the_same_too() {
+    // More than what is kept of the input that was read.
+    let mut html: Vec<u8> = Vec::new();
+    for i in 0..700 {
+        html.extend_from_slice(if i % 7 == 0 { b"<p>one &amp; two\r\n" } else { b"<i>three</i> \xc3\xa9" });
+    }
+    let mut whole = Dom::new();
+    let one = parse(&mut whole, &html).ok().unwrap();
+    let expected = outline(&whole, one);
+    for size in [1usize, 113, 5000] {
+        let pieces: Vec<&[u8]> = html.chunks(size).collect();
+        let mut dom = Dom::new();
+        let document = in_pieces(&mut dom, &pieces, Options::new());
+        assert!(outline(&dom, document) == expected);
+    }
+}
+
+#[test]
+#[partial]
+fn bytes_are_decoded_and_lose_a_mark_that_text_keeps() {
+    // The byte that ends a wrong sequence is read again.
+    assert!(body(b"\xef\xbb\xbf<p>a\xf0\x9fA\xffb\rc\r\nd") == "<p>a\u{fffd}A\u{fffd}b\nc\nd</p>");
+    assert!(body(b"\xef\xbb\xbf\xef\xbb\xbfx") == "\u{feff}x");
+    let mut dom = Dom::new();
+    for way in 0..4 {
+        let document = dom.create_document(true, b"text/html").ok().unwrap();
+        let mut parser = Parser::new(document, Options::new());
+        let expected = match way {
+            0 => { parser.feed_str("\u{feff}x").ok().unwrap(); "\u{feff}x" }
+            1 => { parser.feed_utf16(&[0xFEFF, 0x78]).ok().unwrap(); "\u{feff}x" }
+            // Text ends a sequence that bytes began.
+            2 => { parser.feed(b"a\xe2\x82").ok().unwrap(); parser.feed_str("\u{ac}").ok().unwrap(); "a\u{fffd}\u{ac}" }
+            _ => { parser.feed_str("").ok().unwrap(); parser.feed(b"\xef\xbb\xbfx").ok().unwrap(); "x" }
+        };
+        parser.end();
+        assert!(parser.run(&mut dom) == Ok(Progress::Done));
+        assert!(write_children(&dom, part(&dom, document, 1)).ok().unwrap() == expected);
+    }
+}
+
+#[test]
+#[partial]
+fn halves_of_surrogate_pairs_are_kept_in_utf16() {
+    let mut dom = Dom::new();
+    let document = dom.create_document(true, b"text/html").ok().unwrap();
+    let mut parser = Parser::new(document, Options::new());
+    parser.feed_utf16(&[0x78, 0xD83D]).ok().unwrap();
+    parser.feed_utf16(&[0xDE00, 0xDE00]).ok().unwrap();
+    parser.end();
+    assert!(parser.run(&mut dom) == Ok(Progress::Done));
+    let body = part(&dom, document, 1);
+    assert!(write_children_utf16(&dom, body, false).ok().unwrap() == [0x78, 0xD83D, 0xDE00, 0xDE00]);
+    assert!(write_children(&dom, body).ok().unwrap() == "x\u{1f600}\u{fffd}");
+}
+
+#[test]
+#[partial]
+fn the_parser_stops_at_each_script() {
+    let mut dom = Dom::new();
+    let document = dom.create_document(true, b"text/html").ok().unwrap();
+    let mut parser = Parser::new(document, Options::new().scripting(true));
+    parser.feed(b"<p>one<script>first</script><p>two<svg><script>second</script></svg><p>three").ok().unwrap();
+    parser.end();
+    let mut seen: Vec<String> = Vec::new();
+    loop {
+        match parser.run(&mut dom).ok().unwrap() {
+            Progress::Script(script) => {
+                seen.push(String::from_utf16_lossy(&dom.child_text_content(script).ok().unwrap()));
+                assert!(write(&dom, document).ok().unwrap().contains("two") == (seen.len() == 2));
+                assert!(parser.is_at_script());
+                // The parser goes no further until the script is done.
+                assert!(parser.run(&mut dom) == Ok(Progress::NeedInput));
+                parser.script_done().ok().unwrap();
+            }
+            Progress::Done => break,
+            _ => panic!("the input has ended"),
+        }
+    }
+    assert!(seen.len() == 2 && seen.first().unwrap() == "first" && seen.last().unwrap() == "second");
+    assert!(!parser.is_at_script() && parser.script_done() == Err(HtmlError::NotAtScript));
+    assert!(parser.insert(&u("x")) == Err(HtmlError::NotAtScript));
+}
+
+#[test]
+#[partial]
+fn a_script_inserts_text_before_the_rest() {
+    let mut dom = Dom::new();
+    let document = dom.create_document(true, b"text/html").ok().unwrap();
+    let mut parser = Parser::new(document, Options::new().scripting(true));
+    parser.feed(b"<body><script>outer</script><p>after").ok().unwrap();
+    assert!(matches!(parser.run(&mut dom), Ok(Progress::Script(_))));
+    // What is inserted has a script of its own, which inserts too, in two parts.
+    parser.insert(&u("<b>w</b><script>inner</script>\r")).ok().unwrap();
+    assert!(matches!(parser.run(&mut dom), Ok(Progress::Script(_))));
+    parser.insert(&u("<i>n")).ok().unwrap();
+    assert!(parser.run(&mut dom) == Ok(Progress::NeedInput));
+    // More of the document comes while the scripts run.
+    parser.feed(b"</p>\n<u>").ok().unwrap();
+    parser.insert(&u("</i>\r\n")).ok().unwrap();
+    assert!(parser.run(&mut dom) == Ok(Progress::NeedInput));
+    parser.script_done().ok().unwrap();
+    assert!(parser.run(&mut dom) == Ok(Progress::NeedInput));
+    parser.script_done().ok().unwrap();
+    parser.end();
+    assert!(parser.run(&mut dom) == Ok(Progress::Done));
+    let text = write_children(&dom, part(&dom, document, 1)).ok().unwrap();
+    assert!(text == "<script>outer</script><b>w</b><script>inner</script><i>n</i>\n\n<p>after</p>\n<u></u>");
+}
+
+#[test]
+#[partial]
+fn a_script_can_begin_later_where_the_parser_is() {
+    let mut dom = Dom::new();
+    let document = dom.create_document(true, b"text/html").ok().unwrap();
+    let mut parser = Parser::new(document, Options::new());
+    parser.feed(b"<p>a").ok().unwrap();
+    assert!(parser.run(&mut dom) == Ok(Progress::NeedInput));
+    parser.begin_script();
+    parser.feed(b"c").ok().unwrap();
+    parser.insert(&u("b")).ok().unwrap();
+    assert!(parser.run(&mut dom) == Ok(Progress::NeedInput));
+    assert!(write_children(&dom, part(&dom, document, 1)).ok().unwrap() == "<p>ab</p>");
+    parser.script_done().ok().unwrap();
+    parser.end();
+    assert!(parser.run(&mut dom) == Ok(Progress::Done));
+    assert!(write_children(&dom, part(&dom, document, 1)).ok().unwrap() == "<p>abc</p>");
+}
+
+#[test]
+#[partial]
+fn a_step_is_one_token() {
+    let mut dom = Dom::new();
+    let document = dom.create_document(true, b"text/html").ok().unwrap();
+    let mut parser = Parser::new(document, Options::new());
+    parser.feed("<p>\n \u{1f600}a<b>x".as_bytes()).ok().unwrap();
+    assert!(parser.position() == (1, 1));
+    assert!(parser.step(&mut dom) == Ok(Progress::Token));
+    assert!(parser.position() == (1, 4));
+    assert!(parser.open().len() == 3);
+    assert!(dom.node(*parser.open().last().unwrap()).ok().unwrap().is_html_element(b"p"));
+    assert!(parser.step(&mut dom) == Ok(Progress::Token));
+    assert!(parser.position() == (2, 5));
+    assert!(parser.step(&mut dom) == Ok(Progress::Token));
+    assert!(parser.open().len() == 4);
+    assert!(parser.step(&mut dom) == Ok(Progress::Token));
+    assert!(parser.step(&mut dom) == Ok(Progress::NeedInput));
+    parser.end();
+    assert!(parser.feed(b"x") == Err(HtmlError::Ended) && parser.feed_str("x") == Err(HtmlError::Ended) && parser.feed_utf16(&[0x78]) == Err(HtmlError::Ended));
+    assert!(parser.step(&mut dom) == Ok(Progress::Done) && parser.step(&mut dom) == Ok(Progress::Done));
+    assert!(parser.open().len() == 0);
+}
+
+#[test]
+#[partial]
+fn a_reference_waits_only_while_it_can_go_on() {
+    let mut dom = Dom::new();
+    let document = dom.create_document(true, b"text/html").ok().unwrap();
+    let mut parser = Parser::new(document, Options::new());
+    for (piece, expected) in [("x&amp;", "x&amp;"), ("&not", "x&amp;"), ("in;", "x&amp;\u{2209}")] {
+        parser.feed_str(piece).ok().unwrap();
+        assert!(parser.run(&mut dom) == Ok(Progress::NeedInput));
+        assert!(write_children(&dom, part(&dom, document, 1)).ok().unwrap() == expected);
+    }
+}
+
+#[test]
+#[partial]
+fn a_fragment_is_read_in_its_context() {
+    assert!(within(Namespace::Html, b"div", b"<p>a<td>b") == "<p>ab</p>");
+    assert!(within(Namespace::Html, b"table", b"<td>1") == "<tbody><tr><td>1</td></tr></tbody>");
+    assert!(within(Namespace::Html, b"title", b"<b>x&amp;</b>") == "&lt;b&gt;x&amp;&lt;/b&gt;");
+    assert!(within(Namespace::Html, b"style", b"<b>&amp;") == "&lt;b&gt;&amp;amp;");
+    assert!(within(Namespace::Html, b"noscript", b"<b>x") == "<b>x</b>");
+    assert!(within(Namespace::Html, b"template", b"<td>1</td>") == "<td>1</td>");
+    assert!(within(Namespace::Svg, b"svg", b"<g viewbox=1><foreignobject><p>") == "<g viewBox=\"1\"><foreignObject><p></p></foreignObject></g>");
+    assert!(within(Namespace::Svg, b"desc", b"<g>") == "<g></g>");
+}
+
+#[test]
+#[partial]
+fn a_contexts_attributes_forms_and_mode_count() {
+    let mut dom = Dom::new();
+    let document = dom.create_document(true, b"text/html").ok().unwrap();
+    // A `p` holds a table in quirks mode only.
+    let div = dom.create_element(document, Namespace::Html, None, u("div")).ok().unwrap();
+    let f = parse_fragment(&mut dom, div, b"<p><table>").ok().unwrap();
+    assert!(write(&dom, f).ok().unwrap() == "<p></p><table></table>");
+    dom.set_mode(document, Mode::Quirks).ok().unwrap();
+    let f = parse_fragment(&mut dom, div, b"<p><table>").ok().unwrap();
+    assert!(write(&dom, f).ok().unwrap() == "<p><table></table></p>");
+    // No form goes into a form.
+    let form = dom.create_element(document, Namespace::Html, None, u("form")).ok().unwrap();
+    dom.append_child(div, form).ok().unwrap();
+    let f = parse_fragment(&mut dom, div, b"<form><i>").ok().unwrap();
+    assert!(write(&dom, f).ok().unwrap() == "<i></i>");
+    // An `annotation-xml` may take HTML by its encoding.
+    for (encoding, expected) in [("text/HTML", Namespace::Html), ("x", Namespace::MathMl)] {
+        let math = dom.create_element(document, Namespace::MathMl, None, u("annotation-xml")).ok().unwrap();
+        dom.append_attribute(math, Attribute::new(Namespace::None, None, u("encoding"), u(encoding))).ok().unwrap();
+        let f = parse_fragment(&mut dom, math, b"<x>").ok().unwrap();
+        assert!(dom.element(child(&dom, f, 0)).ok().unwrap().namespace == expected);
+    }
+    // The contents of a template stand for the template, and what is read is in their document.
+    let template = dom.create_element(document, Namespace::Html, None, u("template")).ok().unwrap();
+    let contents = dom.element(template).ok().unwrap().template_contents.unwrap();
+    let f = parse_fragment(&mut dom, contents, b"<tr><td>").ok().unwrap();
+    assert!(write(&dom, f).ok().unwrap() == "<tr><td></td></tr>");
+    assert!(dom.node(f).ok().unwrap().document == dom.node(contents).ok().unwrap().document);
+}
+
+#[test]
+#[partial]
+fn a_wrong_context_is_refused() {
+    let mut dom = Dom::new();
+    let document = dom.create_html_document(None).ok().unwrap();
+    let text = dom.create_text(document, u("x")).ok().unwrap();
+    let alone = dom.create_fragment(document).ok().unwrap();
+    let live = dom.live();
+    for node in [document, text, alone] {
+        assert!(parse_fragment(&mut dom, node, b"x") == Err(HtmlError::InvalidContext));
+    }
+    assert!(parse_fragment(&mut dom, 999, b"x") == Err(HtmlError::InvalidNode));
+    assert!(dom.live() == live);
+    // A parser for a document gives no fragment, and one for a fragment only at its end.
+    let mut parser = Parser::new(document, Options::new());
+    parser.end();
+    assert!(parser.into_fragment(&mut dom) == Err(HtmlError::InvalidContext));
+    let div = dom.create_element(document, Namespace::Html, None, u("div")).ok().unwrap();
+    let live = dom.live();
+    let mut parser = Parser::for_fragment(&mut dom, div, Options::new()).ok().unwrap();
+    parser.feed(b"<p>x").ok().unwrap();
+    assert!(parser.run(&mut dom) == Ok(Progress::NeedInput));
+    assert!(parser.into_fragment(&mut dom) == Err(HtmlError::NotDone));
+    assert!(dom.live() == live);
+    // Nor can a parser build in a node that is no HTML document.
+    let xml = dom.create_document(false, b"application/xml").ok().unwrap();
+    for node in [div, xml, 999] {
+        let mut parser = Parser::new(node, Options::new());
+        assert!(parser.run(&mut dom) == Err(HtmlError::InvalidNode));
+        assert!(parser.step(&mut dom) == Err(HtmlError::InvalidNode));
+    }
+}
+
+#[test]
+#[partial]
+fn a_fragment_in_pieces_is_the_same() {
+    let mut dom = Dom::new();
+    let document = dom.create_html_document(None).ok().unwrap();
+    let div = dom.create_element(document, Namespace::Html, None, u("div")).ok().unwrap();
+    let live = dom.live();
+    let mut parser = Parser::for_fragment(&mut dom, div, Options::new()).ok().unwrap();
+    for piece in ["<ul><li>a", "<li", ">b</u", "l>c"] {
+        parser.feed_str(piece).ok().unwrap();
+        assert!(parser.run(&mut dom) == Ok(Progress::NeedInput));
+    }
+    parser.end();
+    assert!(parser.run(&mut dom) == Ok(Progress::Done));
+    let fragment = parser.into_fragment(&mut dom).ok().unwrap();
+    assert!(write(&dom, fragment).ok().unwrap() == "<ul><li>a</li><li>b</li></ul>c");
+    // The fragment, the list, two entries and three texts are all that is new.
+    assert!(dom.live() == live.saturating_add(7));
+}
+
+/// The first script under `root`.
+#[partial]
+fn first_script(dom: &Dom, root: NodeId) -> NodeId {
+    for node in dom.subtree(root).ok().unwrap() {
+        if dom.node(node).ok().unwrap().is_html_element(b"script") {
+            return node;
+        }
+    }
+    panic!("a script")
+}
+
+#[test]
+#[partial]
+fn a_scripts_state_says_what_made_it() {
+    let mut dom = Dom::new();
+    let document = dom.create_document(true, b"text/html").ok().unwrap();
+    let mut parser = Parser::new(document, Options::new().scripting(true));
+    parser.feed(b"<body><script>one</script><script>cut short").ok().unwrap();
+    parser.end();
+    let Ok(Progress::Script(script)) = parser.run(&mut dom) else { panic!("a script") };
+    assert!(dom.element(script).ok().unwrap().script == ScriptState { already_started: false, parser_inserted: true, force_async: false });
+    parser.script_done().ok().unwrap();
+    assert!(parser.run(&mut dom) == Ok(Progress::Done));
+    // One that the input's end cuts short never runs.
+    let body = part(&dom, document, 1);
+    assert!(dom.element(child(&dom, body, 1)).ok().unwrap().script.already_started);
+    // Nor do those of a fragment, unless they are to run.
+    let fragment = parse_fragment(&mut dom, body, b"<script>two</script>").ok().unwrap();
+    assert!(dom.element(first_script(&dom, fragment)).ok().unwrap().script.already_started);
+    for (html, force_async) in [("<script>two</script>", true), ("<script async>two</script>", false)] {
+        let mut parser = Parser::for_fragment(&mut dom, body, Options::new().run_scripts(true)).ok().unwrap();
+        parser.feed_str(html).ok().unwrap();
+        parser.end();
+        assert!(matches!(parser.run(&mut dom), Ok(Progress::Script(_))));
+        parser.script_done().ok().unwrap();
+        assert!(parser.run(&mut dom) == Ok(Progress::Done));
+        let fragment = parser.into_fragment(&mut dom).ok().unwrap();
+        assert!(dom.element(first_script(&dom, fragment)).ok().unwrap().script == ScriptState { already_started: false, parser_inserted: false, force_async });
+    }
+}
+
+#[test]
+#[partial]
+fn the_parser_pauses_where_it_puts_something_into_a_script() {
+    for pauses in [false, true] {
+        let mut dom = Dom::new();
+        let document = dom.create_document(true, b"text/html").ok().unwrap();
+        let mut parser = Parser::new(document, Options::new().scripting(true).pause_in_scripts(pauses));
+        parser.feed(b"<body><p><b><i></p><table><script></script>x").ok().unwrap();
+        assert!(matches!(parser.run(&mut dom), Ok(Progress::Script(_))));
+        // The program puts the table into a script, where foster parenting then goes.
+        let table = *parser.open().last().unwrap();
+        assert!(dom.node(table).ok().unwrap().is_html_element(b"table"));
+        let script = dom.create_element(document, Namespace::Html, None, u("script")).ok().unwrap();
+        dom.append_child(table, script).ok().unwrap();
+        parser.script_done().ok().unwrap();
+        parser.end();
+        let mut paused: u32 = 0;
+        loop {
+            match parser.run(&mut dom).ok().unwrap() {
+                Progress::Paused => paused = paused.saturating_add(1),
+                Progress::Done => break,
+                _ => panic!("no input is needed"),
+            }
+            assert!(paused < 10);
+        }
+        assert!((paused > 0) == pauses);
+        assert!(write(&dom, script).ok().unwrap() == "<script><b><i>x</i></b><table><script></script></table></script>");
+    }
+}
+
+#[test]
+#[partial]
+fn noscript_and_the_mode_follow_the_options() {
+    for (scripting, expected) in [(false, "<noscript><b>&amp;</b></noscript>"), (true, "<noscript><b>&</b></noscript>")] {
+        let mut dom = Dom::new();
+        let document = in_pieces(&mut dom, &[b"<body><noscript><b>&</b></noscript>"], Options::new().scripting(scripting));
+        let noscript = child(&dom, part(&dom, document, 1), 0);
+        assert!(write_utf16(&dom, noscript, scripting).ok().unwrap() == u(expected));
+        assert!(dom.node(child(&dom, noscript, 0)).ok().unwrap().is_text() == scripting);
+        // Without scripts to run, the text is escaped.
+        assert!(write(&dom, noscript).ok().unwrap() == if scripting { "<noscript>&lt;b&gt;&amp;&lt;/b&gt;</noscript>" } else { expected });
+    }
+    let cases: [(&[u8], bool, Mode); 5] = [
+        (b"<p>", false, Mode::Quirks),
+        (b"<p>", true, Mode::NoQuirks),
+        (b"<!DOCTYPE html><p>", false, Mode::NoQuirks),
+        (b"<!DOCTYPE html PUBLIC '-//W3C//DTD HTML 3.2//EN'>", false, Mode::Quirks),
+        (b"<!DOCTYPE html PUBLIC '-//W3C//DTD XHTML 1.0 Transitional//EN' 'x'>", false, Mode::LimitedQuirks),
+    ];
+    for (html, srcdoc, mode) in cases {
+        let mut dom = Dom::new();
+        let document = in_pieces(&mut dom, &[html], Options::new().srcdoc(srcdoc));
+        assert!(dom.mode(document).ok().unwrap() == mode);
+    }
+}
+
+#[test]
+#[partial]
+fn a_template_fills_the_place_of_its_name() {
+    let mut dom = Dom::new();
+    let html: &[u8] = b"<div id=t><?start name=\"x\"?>old<?start name=y?><?end?><b></b><?end?>!</div><template for=x>new <b>content</b></template><p>after";
+    let document = parse(&mut dom, html).ok().unwrap();
+    assert!(write_children(&dom, part(&dom, document, 1)).ok().unwrap() == "<div id=\"t\">new <b>content</b>!</div><p>after</p>");
+    // What was there and the template are gone, so that nothing else holds the document.
+    assert!(dom.release_tree(document) == Ok(true) && dom.live() == 0);
+    // A parser of the program's own leaves them to it.
+    let document = dom.create_document(true, b"text/html").ok().unwrap();
+    let mut parser = Parser::new(document, Options::new());
+    parser.feed(html).ok().unwrap();
+    parser.end();
+    assert!(parser.run(&mut dom) == Ok(Progress::Done));
+    assert!(parser.left_out().len() == 7);
+    assert!(dom.node(*parser.left_out().first().unwrap()).is_ok());
+    // One place, and none.
+    assert!(body(b"<p>a<?marker name='x'?>b</p><template for=x>1</template>") == "<p>a1b</p>");
+    assert!(again(b"<template for=nothing>x</template>") == "<html><head><template for=\"nothing\">x</template></head><body></body></html>");
+}
+
+#[test]
+#[partial]
+fn a_deep_document_is_refused_and_leaves_nothing() {
+    let mut dom = Dom::new();
+    // `html`, `body` and so many elements reach the last depth, and a text would be one deeper.
+    let most = MAX_DEPTH.saturating_sub(2);
+    let mut html = times(b"<div>", most);
+    let document = parse(&mut dom, &html).ok().unwrap();
+    assert!(dom.release_tree(document) == Ok(true) && dom.live() == 0);
+    html.extend_from_slice(b"x");
+    assert!(parse(&mut dom, &html) == Err(HtmlError::TooDeep) && dom.live() == 0);
+    assert!(parse(&mut dom, &times(b"<div>", 5000)) == Err(HtmlError::TooDeep) && dom.live() == 0);
+    // A parser of the program's own leaves the tree as far as it came, and goes no further.
+    let document = dom.create_document(true, b"text/html").ok().unwrap();
+    let mut parser = Parser::new(document, Options::new());
+    parser.feed(&times(b"<div>", most.saturating_add(1))).ok().unwrap();
+    assert!(parser.run(&mut dom) == Err(HtmlError::TooDeep));
+    // Though all of the input is read.
+    assert!(parser.run(&mut dom) == Err(HtmlError::TooDeep) && parser.step(&mut dom) == Err(HtmlError::TooDeep));
+    assert!(dom.live() > 200);
+}
+
+#[test]
+#[partial]
+fn a_full_store_is_refused_and_leaves_nothing() {
+    for limit in 0..12 {
+        let mut dom = Dom::with_limit(limit);
+        // The document, `html`, `head`, `body`, a template with its contents and their document, a `p` and its text.
+        let result = parse(&mut dom, b"<body><template></template><p>x");
+        if limit < 9 {
+            assert!(result == Err(HtmlError::TooManyNodes) && dom.live() == 0);
+        } else {
+            assert!(result.is_ok() && dom.live() == 9);
+        }
+    }
+    for limit in 5..14 {
+        let mut dom = Dom::with_limit(limit);
+        let document = dom.create_html_document(None).ok().unwrap();
+        let live = dom.live();
+        let context = part(&dom, document, 1);
+        // The parser's own document and `html` and the fragment go, or stay, with the three nodes.
+        let result = parse_fragment(&mut dom, context, b"<p>x<b>");
+        if result.is_err() {
+            assert!(result == Err(HtmlError::TooManyNodes) && dom.live() == live && limit < live.saturating_add(6));
+        } else {
+            assert!(dom.live() == live.saturating_add(4));
+        }
+    }
+}
+
+/// `count` attributes, each with a name of its own.
+fn attributes(count: usize) -> String {
+    let mut out = String::new();
+    for i in 0..count {
+        out.push_str(" a");
+        out.push_str(&i.to_string());
+    }
+    out
+}
+
+#[test]
+#[partial]
+fn an_element_has_so_many_attributes() {
+    let mut dom = Dom::new();
+    let tag = |count: usize| -> String {
+        let mut out = String::from("<p");
+        out.push_str(&attributes(count));
+        out.push_str(">x");
+        out
+    };
+    assert!(parse(&mut dom, tag(MAX_ATTRIBUTES).as_bytes()).is_ok());
+    let live = dom.live();
+    assert!(parse(&mut dom, tag(MAX_ATTRIBUTES.saturating_add(1)).as_bytes()) == Err(HtmlError::TooManyAttributes) && dom.live() == live);
+    // Those that later tags add to `html` and `body` count too, and those that are there already add nothing.
+    for name in ["html", "body"] {
+        let mut html = String::new();
+        for i in 0..MAX_ATTRIBUTES {
+            html.push_str("<");
+            html.push_str(name);
+            html.push_str(" a");
+            html.push_str(&i.to_string());
+            html.push_str(" a0>");
+        }
+        assert!(parse(&mut dom, html.as_bytes()).is_ok());
+        html.push_str("<");
+        html.push_str(name);
+        html.push_str(" b>");
+        assert!(parse(&mut dom, html.as_bytes()) == Err(HtmlError::TooManyAttributes));
+    }
+}
+
+#[test]
+#[partial]
+fn looking_for_places_has_an_end() {
+    let mut dom = Dom::new();
+    // 5,000 templates that look at 5,000 nodes or more each: over 25 million steps.
+    let mut html = times(b"<br>", 5000);
+    html.extend_from_slice(&times(b"<template for=x></template>", 5000));
+    assert!(parse(&mut dom, &html) == Err(HtmlError::TooMuchPatching) && dom.live() == 0);
+    let mut html = times(b"<br>", 1000);
+    html.extend_from_slice(&times(b"<template for=x></template>", 1000));
+    assert!(parse(&mut dom, &html).is_ok());
+}
+
+#[test]
+#[partial]
+fn templates_within_templates_have_a_limit() {
+    // Each has a tree of its own, so that nest's limit on depth does not hold for them.
+    let mut dom = Dom::new();
+    let document = parse(&mut dom, &times(b"<template>", MAX_DEPTH)).ok().unwrap();
+    // `<html><head>`, the tags of each, and `</head><body></body></html>`.
+    assert!(write(&dom, document).ok().unwrap().len() == MAX_DEPTH.saturating_mul(21).saturating_add(39));
+    assert!(dom.release_tree(document) == Ok(true) && dom.live() == 0);
+    assert!(parse(&mut dom, &times(b"<template>", MAX_DEPTH.saturating_add(1))) == Err(HtmlError::TooDeep) && dom.live() == 0);
+    assert!(parse(&mut dom, &times(b"<template>", 49_000)) == Err(HtmlError::TooDeep) && dom.live() == 0);
+    // As many as a store holds beside each other.
+    let document = parse(&mut dom, &times(b"<template></template>", 49_000)).ok().unwrap();
+    assert!(write(&dom, document).ok().unwrap().len() == 1_029_039);
+    assert!(dom.release_tree(document) == Ok(true) && dom.live() == 0);
+}
+
+#[test]
+#[partial]
+fn a_program_may_nest_templates_deeper_and_write_them() {
+    let count: usize = 49_000;
+    let mut dom = Dom::new();
+    let document = dom.create_document(true, b"text/html").ok().unwrap();
+    let mut inner = dom.create_element(document, Namespace::Html, None, u("template")).ok().unwrap();
+    for _ in 1..count {
+        let outer = dom.create_element(document, Namespace::Html, None, u("template")).ok().unwrap();
+        let contents = dom.element(outer).ok().unwrap().template_contents.unwrap();
+        dom.append_child(inner, contents).ok().unwrap();
+        inner = outer;
+    }
+    assert!(write(&dom, inner).ok().unwrap().len() == count.saturating_mul(21));
+    assert!(dom.release_tree(inner) == Ok(true));
+}
+
+#[test]
+#[partial]
+fn what_is_written() {
+    let mut dom = Dom::new();
+    let document = dom.create_html_document(None).ok().unwrap();
+    let div = dom.create_element(document, Namespace::Html, None, u("div")).ok().unwrap();
+    dom.set_attribute(div, &u("title"), u("\"&<>'\u{a0}")).ok().unwrap();
+    for (namespace, prefix, local) in [(Namespace::Xml, "abc", "lang"), (Namespace::Xmlns, "", "xmlns"), (Namespace::Xmlns, "xmlns", "a"),
+        (Namespace::XLink, "abc", "href"), (Namespace::from_url(&u("urn:x")), "p", "q")]
+    {
+        let prefix = if prefix.len() > 0 { Some(u(prefix)) } else { None };
+        dom.append_attribute(div, Attribute::new(namespace, prefix, u(local), u("1"))).ok().unwrap();
+    }
+    let nodes = [
+        dom.create_text(document, u("a&b<c>\u{a0}\"")).ok().unwrap(),
+        dom.create_element(document, Namespace::Html, None, u("br")).ok().unwrap(),
+        dom.create_comment(document, u("c<")).ok().unwrap(),
+        dom.create_processing_instruction(document, u("pi"), u("d&")).ok().unwrap(),
+        dom.create_processing_instruction(document, u("e"), u("")).ok().unwrap(),
+        dom.create_element(document, Namespace::Svg, Some(u("s")), u("br")).ok().unwrap(),
+        dom.create_element(document, Namespace::from_url(&u("urn:x")), Some(u("p")), u("q")).ok().unwrap(),
+    ];
+    for node in nodes {
+        dom.append_child(node, div).ok().unwrap();
+    }
+    let inside = "a&amp;b&lt;c&gt;&nbsp;\"<br><!--c<--><?pi d&?><?e ?><br></br><p:q></p:q>";
+    let mut whole = String::from("<div title=\"&quot;&amp;&lt;&gt;'&nbsp;\" xml:lang=\"1\" xmlns=\"1\" xmlns:a=\"1\" xlink:href=\"1\" p:q=\"1\">");
+    whole.push_str(inside);
+    whole.push_str("</div>");
+    assert!(write(&dom, div).ok().unwrap() == whole);
+    assert!(write_children(&dom, div).ok().unwrap() == inside);
+    // A node alone, and a void element, which has nothing in it even if it has children.
+    assert!(write(&dom, nodes[0]).ok().unwrap() == "a&amp;b&lt;c&gt;&nbsp;\"" && write_children(&dom, nodes[0]).ok().unwrap() == "");
+    let inner = dom.create_text(document, u("x")).ok().unwrap();
+    dom.append_child(inner, nodes[1]).ok().unwrap();
+    assert!(write(&dom, nodes[1]).ok().unwrap() == "<br>" && write_children(&dom, nodes[1]).ok().unwrap() == "");
+    // Text is as it is in some elements of HTML, and nowhere else.
+    for (local, raw) in [("style", true), ("script", true), ("xmp", true), ("iframe", true), ("noembed", true), ("noframes", true),
+        ("plaintext", true), ("noscript", false), ("textarea", false), ("title", false)]
+    {
+        for namespace in [Namespace::Html, Namespace::Svg] {
+            let html = namespace == Namespace::Html;
+            let element = dom.create_element(document, namespace, None, u(local)).ok().unwrap();
+            let text = dom.create_text(document, u("<&")).ok().unwrap();
+            dom.append_child(text, element).ok().unwrap();
+            assert!(write_children(&dom, element).ok().unwrap() == if raw && html { "<&" } else { "&lt;&amp;" });
+        }
+    }
+    let doctype = dom.create_doctype(document, u("html"), u("a"), u("b")).ok().unwrap();
+    assert!(write(&dom, doctype).ok().unwrap() == "<!DOCTYPE html>");
+    let xml = dom.create_document(false, b"application/xml").ok().unwrap();
+    let cdata = dom.create_cdata(xml, u("<")).ok().unwrap();
+    assert!(write(&dom, cdata).ok().unwrap() == "&lt;");
+    let template = dom.create_element(document, Namespace::Html, None, u("template")).ok().unwrap();
+    let contents = dom.element(template).ok().unwrap().template_contents.unwrap();
+    dom.append_child(nodes[2], contents).ok().unwrap();
+    assert!(write(&dom, template).ok().unwrap() == "<template><!--c<--></template>" && write_children(&dom, template).ok().unwrap() == "<!--c<-->");
+    let attribute = dom.create_attr(document, Namespace::None, None, u("a"), u("b")).ok().unwrap();
+    for node in [attribute, 999] {
+        assert!(write(&dom, node) == Err(HtmlError::InvalidNode) && write_children(&dom, node) == Err(HtmlError::InvalidNode));
+    }
+}
+
+#[test]
+#[partial]
+fn what_is_not_read_back() {
+    // Each line of the README's list.
+    assert!(body(b"<pre>\n\nx</pre>") == "<pre>\nx</pre>" && body(b"<pre>\nx</pre>") == "<pre>x</pre>");
+    assert!(body(b"<form id=a><div></form><form id=b><input>") == "<form id=\"a\"><div><form id=\"b\"><input></form></div></form>");
+    assert!(body(b"<form id=a><div><form id=b><input></form></div></form>") == "<form id=\"a\"><div><input></div></form>");
+    assert!(body(b"<a>x<table><a>y") == "<a>x<a>y</a><table></table></a>");
+    assert!(body(b"<a>x<a>y</a><table></table></a>") == "<a>x</a><a>y</a><table></table>");
+    let mut dom = Dom::new();
+    let document = dom.create_html_document(None).ok().unwrap();
+    let context = part(&dom, document, 1);
+    let comment = dom.create_comment(document, u("--><img src=x>")).ok().unwrap();
+    let markup = write(&dom, comment).ok().unwrap();
+    let fragment = parse_fragment(&mut dom, context, markup.as_bytes()).ok().unwrap();
+    assert!(dom.node(child(&dom, fragment, 1)).ok().unwrap().is_html_element(b"img"));
+}
+
+#[test]
+#[partial]
+fn text_can_be_read_back_as_markup() {
+    // The README's example: the parser's own tree has a text, and what is written of it an image.
+    let mut dom = Dom::new();
+    let first = parse(&mut dom, b"<form><math><mtext></form><form><mglyph><style></math><img src=x>").ok().unwrap();
+    assert!(dom.elements_by_tag_name(first, &u("img")).ok().unwrap().len() == 0);
+    let written = write(&dom, first).ok().unwrap();
+    let second = parse(&mut dom, written.as_bytes()).ok().unwrap();
+    assert!(dom.elements_by_tag_name(second, &u("img")).ok().unwrap().len() == 1);
+}
+
+#[test]
+#[partial]
+fn a_declared_encoding_is_told() {
+    let cases: [(&[u8], Option<&str>); 8] = [
+        (b"<meta charset=windows-1252><meta charset=utf-8><p>x", Some("windows-1252")),
+        (b"<meta http-equiv=Content-Type content='text/html; charset=big5'>", Some("big5")),
+        (b"<meta content='cchArset  = \"big5\" x' http-equiv=content-type>", Some("big5")),
+        (b"<meta http-equiv=content-type content='charset, charset=big5;x'>", Some("big5")),
+        (b"<meta http-equiv=content-type content='charset=\"big5'>", None),
+        (b"<meta http-equiv=refresh content='charset=big5'>", None),
+        (b"<meta http-equiv=content-type content='charset big5'>", None),
+        (b"<p>x", None),
+    ];
+    for (html, expected) in cases {
+        let mut dom = Dom::new();
+        let document = dom.create_document(true, b"text/html").ok().unwrap();
+        let mut parser = Parser::new(document, Options::new());
+        parser.feed(html).ok().unwrap();
+        parser.end();
+        assert!(parser.run(&mut dom) == Ok(Progress::Done));
+        assert!(parser.declared_encoding() == expected);
+    }
+    assert!(encoding_of_content("text/html; charset='\u{e9}'").as_deref() == Some("\u{e9}"));
+    assert!(encoding_of_content("text/html").is_none());
+}
+
+#[test]
+#[partial]
+fn tokens_without_a_tree() {
+    let mut tokenizer = Tokenizer::new();
+    tokenizer.feed_str("<!DOCTYPE a><P Class=x A='&amp;' a=2 b/>t&gt;</P x><!--c--><?d e?><tit").ok().unwrap();
+    let Ok(Some(Token::Doctype { name, public_id, system_id, force_quirks })) = tokenizer.next() else { panic!("a doctype") };
+    assert!(name == Some(u("a")) && public_id.is_none() && system_id.is_none() && !force_quirks);
+    let Ok(Some(Token::StartTag(tag))) = tokenizer.next() else { panic!("a start tag") };
+    assert!(tag.name() == u("p") && tag.is_self_closing());
+    assert!(tag.attributes() == [(u("class"), u("x")), (u("a"), u("&")), (u("b"), u(""))]);
+    let mut text: DomString = Vec::new();
+    let end = loop {
+        match tokenizer.next() {
+            Ok(Some(Token::Text(more))) => text.extend_from_slice(&more),
+            Ok(Some(Token::EndTag(tag))) => break tag,
+            _ => panic!("text and an end tag"),
+        }
+    };
+    assert!(text == u("t>") && end.name() == u("p") && !end.is_self_closing());
+    assert!(tokenizer.next() == Ok(Some(Token::Comment(u("c")))));
+    assert!(tokenizer.next() == Ok(Some(Token::ProcessingInstruction { target: u("d"), data: u("e") })));
+    assert!(tokenizer.next() == Ok(None));
+    tokenizer.feed(b"le>").ok().unwrap();
+    assert!(matches!(tokenizer.next(), Ok(Some(Token::StartTag(_)))));
+    tokenizer.set_text(Text::Rcdata);
+    tokenizer.feed_utf16(&u("<b></title>")).ok().unwrap();
+    tokenizer.end();
+    assert!(tokenizer.feed(b"x") == Err(HtmlError::Ended) && tokenizer.feed_str("x") == Err(HtmlError::Ended) && tokenizer.feed_utf16(&[0x78]) == Err(HtmlError::Ended));
+    let mut text: DomString = Vec::new();
+    loop {
+        match tokenizer.next() {
+            Ok(Some(Token::Text(more))) => text.extend_from_slice(&more),
+            Ok(Some(Token::EndTag(_))) => break,
+            _ => panic!("text and an end tag"),
+        }
+    }
+    assert!(text == u("<b>"));
+    assert!(tokenizer.next() == Ok(Some(Token::End)) && tokenizer.next() == Ok(Some(Token::End)));
+    // The element that text is in can be named, and other kinds of text are read by their own rules.
+    for (kind, html, expected) in [(Text::Rawtext, "&lt;</b></i>x", "&lt;</b>"), (Text::Script, "<!--<script></i></script>--></i>", "<!--<script></i></script>-->"),
+        (Text::Plaintext, "</i>", "</i>"), (Text::Cdata, "<b>]]&]]>", "<b>]]&"), (Text::Data, "a&#0;", "a\u{fffd}")]
+    {
+        let mut tokenizer = Tokenizer::new();
+        tokenizer.set_text(kind);
+        tokenizer.set_last_start_tag("i");
+        tokenizer.feed_str(html).ok().unwrap();
+        tokenizer.end();
+        let mut text: DomString = Vec::new();
+        while let Ok(Some(Token::Text(more))) = tokenizer.next() {
+            text.extend_from_slice(&more);
+        }
+        assert!(text == u(expected));
+    }
+    let mut tokenizer = Tokenizer::new();
+    let mut tag = String::from("<p");
+    tag.push_str(&attributes(MAX_ATTRIBUTES.saturating_add(1)));
+    tokenizer.feed_str(&tag).ok().unwrap();
+    for _ in 0..50 {
+        assert!(tokenizer.next() == Err(HtmlError::TooManyAttributes));
+    }
+}
+
+#[test]
+#[partial]
+fn errors_say_what_is_wrong() {
+    let text = HtmlError::TooDeep.to_string();
+    assert!(text == "the document's elements are nested too deep");
+    assert!(HtmlError::Tree(nest::node::Exception::Stale) == HtmlError::from(nest::node::Exception::Stale));
+}

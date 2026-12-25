@@ -1,0 +1,93 @@
+// Copyright 2026 The hatch contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! A crate that proves of itself that it does nothing but allocate (`specs/Allows.antt`), and calls all of hatch. Its proof
+//! fails if hatch does not say the same of its own functions.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use hatch::tokenizer::{Text, Token, Tokenizer};
+use hatch::{HtmlError, MAX_ATTRIBUTES, MAX_PATCHING, Options, Parser, Progress, encoding_of_content, parse, parse_fragment, write,
+    write_children, write_children_utf16, write_utf16};
+use nest::name::DomString;
+use nest::node::{Dom, NodeId};
+use std::string::String;
+use std::vec::Vec;
+
+/// A document and a fragment read whole, and written.
+pub fn whole(html: &[u8]) -> Result<Vec<String>, HtmlError> {
+    let mut dom = Dom::new();
+    let document = parse(&mut dom, html)?;
+    let Some(root) = dom.document_element(document)? else { return Err(HtmlError::InvalidNode) };
+    let fragment = parse_fragment(&mut dom, root, html)?;
+    let mut out: Vec<String> = Vec::new();
+    out.push(write(&dom, document)?);
+    out.push(write_children(&dom, fragment)?);
+    if let Some(label) = encoding_of_content("text/html; charset=utf-8") {
+        out.push(label);
+    }
+    Ok(out)
+}
+
+/// A document read a token at a time, whose scripts insert text.
+pub fn pieces(dom: &mut Dom, document: NodeId, input: &[u8]) -> Result<DomString, HtmlError> {
+    let options = Options::new().scripting(true).run_scripts(false).srcdoc(true).pause_in_scripts(true);
+    let mut parser = Parser::new(document, options);
+    parser.feed(input)?;
+    parser.feed_str("text")?;
+    parser.feed_utf16(&[0x78])?;
+    parser.end();
+    let mut fuel = MAX_PATCHING;
+    while fuel > 0 {
+        fuel -= 1;
+        match parser.step(dom)? {
+            Progress::Token | Progress::Paused => {}
+            Progress::NeedInput => if parser.is_at_script() { parser.script_done()? } else { return Err(HtmlError::NotDone) },
+            Progress::Script(_) => parser.insert(&[0x79])?,
+            Progress::Done => break,
+        }
+    }
+    parser.begin_script();
+    parser.script_done()?;
+    let (line, column) = parser.position();
+    if parser.open().len() > 0 || parser.left_out().len() > 0 || line > column || parser.declared_encoding().is_some() {
+        return write_children_utf16(dom, document, true);
+    }
+    write_utf16(dom, document, true)
+}
+
+/// A fragment in pieces.
+pub fn fragment(dom: &mut Dom, context: NodeId, input: &[u8]) -> Result<NodeId, HtmlError> {
+    let mut parser = Parser::for_fragment(dom, context, Options::new())?;
+    parser.feed(input)?;
+    parser.end();
+    if parser.run(dom)? == Progress::Done { parser.into_fragment(dom) } else { Err(HtmlError::NotDone) }
+}
+
+/// How many attributes the tags of a text have.
+pub fn count(input: &str) -> Result<usize, HtmlError> {
+    let mut tokenizer = Tokenizer::new();
+    tokenizer.set_text(Text::Data);
+    tokenizer.set_last_start_tag("p");
+    tokenizer.feed(b"<p>")?;
+    tokenizer.feed_utf16(&[0x78])?;
+    tokenizer.feed_str(input)?;
+    tokenizer.end();
+    let mut found: usize = 0;
+    for _ in 0..MAX_ATTRIBUTES {
+        match tokenizer.next()? {
+            Some(Token::StartTag(tag)) => if tag.name().len() > 0 && !tag.is_self_closing() {
+                found = found.saturating_add(tag.attributes().len());
+            },
+            Some(Token::End) => break,
+            _ => {}
+        }
+    }
+    Ok(found)
+}
+
+/// Whether an error is one of the store.
+pub fn is_of_store(error: HtmlError) -> bool {
+    matches!(error, HtmlError::TooManyNodes | HtmlError::TooDeep | HtmlError::Tree(_))
+}

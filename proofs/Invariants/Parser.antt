@@ -1,0 +1,45 @@
+-- Copyright 2026 The hatch contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- parser.rt: loop invariants and measures.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Parser {𝓁} ⦃this_target : ThisTarget⦄ where
+from Rattle.hatch.crate.given {𝓁} use
+    parser-impl-Parser-run-given, parser-impl-Parser-stop-given, parser-fragment_parser-given, parser-undo-given, parser-release_left_out-given, parser-finish-given
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use length, ⊤, ◌-◌, ◌+◌, ◌<◌, ◌≤◌, ◌≡◌
+
+abbrev pub parser-impl-Parser-run : parser-impl-Parser-run-given
+parser-impl-Parser-run = record {
+  loop-fuel = λ now. ⊤;
+  loop-fuel-measure = λ now. now.fuel;
+}
+
+abbrev pub parser-impl-Parser-stop : parser-impl-Parser-stop-given
+parser-impl-Parser-stop = record {
+  loop-fuel = λ now. ⊤;
+  loop-fuel-measure = λ now. now.fuel;
+}
+
+abbrev pub parser-fragment_parser : parser-fragment_parser-given
+parser-fragment_parser = record {
+  loop-at = λ now. ⊤;
+  loop-at-measure = λ now. now.fuel;
+}
+
+abbrev pub parser-undo : parser-undo-given
+parser-undo = record {
+  loop-node = λ now. ⊤;
+}
+
+abbrev pub parser-release_left_out : parser-release_left_out-given
+parser-release_left_out = record {
+  loop-node = λ now. ⊤;
+}
+
+abbrev pub parser-finish : parser-finish-given
+parser-finish = record {
+  loop-fuel = λ now. ⊤;
+  loop-fuel-measure = λ now. now.fuel;
+}

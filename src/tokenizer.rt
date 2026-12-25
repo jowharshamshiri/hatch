@@ -1,0 +1,182 @@
+// Copyright 2026 The hatch contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The tokens of HTML without a tree, for a program that looks for something in markup.
+//!
+//! **A tokenizer alone does not read as a browser does.** Whether `<` begins a tag depends on the element: after the start tag of
+//! `script`, `style`, `textarea`, `title` and a few more, the tree builder tells the tokenizer to read text. Do that yourself by
+//! `set_text`, or use a `Parser`.
+
+use crate::chars::{code_points, of_str, utf16};
+use crate::error::HtmlError;
+use crate::input::Input;
+use crate::machine::{self, Machine, State};
+use nest::name::DomString;
+use std::vec::Vec;
+
+/// How the tokenizer reads what comes next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Text {
+    /// Markup, as at the beginning.
+    Data,
+    /// Text with character references, up to the end tag of the last start tag: `title`, `textarea`.
+    Rcdata,
+    /// Text up to that end tag: `style`, `xmp`, `iframe`, `noembed`, `noframes`, and `noscript` with scripting on.
+    Rawtext,
+    /// The same by the rules of `script`.
+    Script,
+    /// Text to the end of the input: `plaintext`.
+    Plaintext,
+    /// The rest of a CDATA section, up to `]]>`.
+    Cdata,
+}
+
+/// A start or an end tag.
+#[derive(Clone, Debug, PartialEq, Eq, Drop)]
+pub struct Tag {
+    name: DomString,
+    attributes: Vec<(DomString, DomString)>,
+    self_closing: bool,
+}
+
+impl Tag {
+    /// The name, with its ASCII letters in lowercase.
+    pub fn name(&self) -> &[u16] {
+        &self.name
+    }
+
+    /// The names and values of the attributes, in order. Of those with one name, only the first is there.
+    pub fn attributes(&self) -> &[(DomString, DomString)] {
+        &self.attributes
+    }
+
+    /// Whether the tag ends with `/>`, which means nothing for HTML's own elements.
+    pub fn is_self_closing(&self) -> bool {
+        self.self_closing
+    }
+}
+
+/// A token.
+#[derive(Clone, Debug, PartialEq, Eq, Drop)]
+pub enum Token {
+    /// `<!DOCTYPE …>`. `None` is not the same as an empty text. `force_quirks`: it is not well formed.
+    Doctype { name: Option<DomString>, public_id: Option<DomString>, system_id: Option<DomString>, force_quirks: bool },
+    StartTag(Tag),
+    EndTag(Tag),
+    Comment(DomString),
+    ProcessingInstruction { target: DomString, data: DomString },
+    /// Characters. One text may come as several tokens.
+    Text(DomString),
+    /// The end of the input, given each time from then on.
+    End,
+}
+
+/// Reads tokens from input that is given in pieces.
+#[derive(Drop)]
+pub struct Tokenizer {
+    input: Input,
+    machine: Machine,
+    failed: Option<HtmlError>,
+}
+
+impl Tokenizer {
+    pub fn new() -> Tokenizer {
+        Tokenizer { input: Input::new(), machine: Machine::new(), failed: None }
+    }
+
+    /// Adds bytes of UTF-8, as `Parser::feed` does.
+    pub fn feed(&mut self, bytes: &[u8]) -> Result<(), HtmlError> {
+        if self.input.is_closed() {
+            return Err(HtmlError::Ended);
+        }
+        self.input.feed(bytes);
+        Ok(())
+    }
+
+    /// Adds text.
+    pub fn feed_str(&mut self, text: &str) -> Result<(), HtmlError> {
+        if self.input.is_closed() {
+            return Err(HtmlError::Ended);
+        }
+        self.input.feed_chars(&of_str(text));
+        Ok(())
+    }
+
+    /// Adds text in UTF-16.
+    pub fn feed_utf16(&mut self, text: &[u16]) -> Result<(), HtmlError> {
+        if self.input.is_closed() {
+            return Err(HtmlError::Ended);
+        }
+        self.input.feed_chars(&code_points(text));
+        Ok(())
+    }
+
+    /// Ends the input.
+    pub fn end(&mut self) {
+        self.input.close();
+    }
+
+    /// Says how to read what comes next.
+    pub fn set_text(&mut self, text: Text) {
+        self.machine.state = match text {
+            Text::Data => State::Data,
+            Text::Rcdata => State::Rcdata,
+            Text::Rawtext => State::Rawtext,
+            Text::Script => State::ScriptData,
+            Text::Plaintext => State::Plaintext,
+            Text::Cdata => State::CdataSection,
+        };
+    }
+
+    /// Says which element the text is in, as if its start tag had been read.
+    pub fn set_last_start_tag(&mut self, name: &str) {
+        self.machine.set_last_start_tag(of_str(name));
+    }
+
+    /// The next token. `None` if what was given is too little for one: feed more, or end the input.
+    pub fn next(&mut self) -> Result<Option<Token>, HtmlError> {
+        if let Some(error) = self.failed {
+            return Err(error);
+        }
+        match self.machine.next_token(&mut self.input) {
+            Ok(Some(token)) => Ok(Some(given(token))),
+            Ok(None) => Ok(None),
+            Err(error) => {
+                self.failed = Some(error);
+                Err(error)
+            }
+        }
+    }
+}
+
+fn given_id(id: &Option<Vec<u32>>) -> Option<DomString> {
+    match id {
+        Some(id) => Some(utf16(id)),
+        None => None,
+    }
+}
+
+fn given_tag(tag: &machine::Tag) -> Tag {
+    let mut attributes: Vec<(DomString, DomString)> = Vec::new();
+    for attribute in &tag.attributes {
+        attributes.push((utf16(&attribute.name), utf16(&attribute.value)));
+    }
+    Tag { name: utf16(&tag.name), attributes, self_closing: tag.self_closing }
+}
+
+fn given(token: machine::Token) -> Token {
+    match token {
+        machine::Token::Doctype(d) => Token::Doctype {
+            name: given_id(&d.name),
+            public_id: given_id(&d.public_id),
+            system_id: given_id(&d.system_id),
+            force_quirks: d.force_quirks,
+        },
+        machine::Token::StartTag(tag) => Token::StartTag(given_tag(&tag)),
+        machine::Token::EndTag(tag) => Token::EndTag(given_tag(&tag)),
+        machine::Token::Comment(data) => Token::Comment(utf16(&data)),
+        machine::Token::ProcessingInstruction { target, data } => Token::ProcessingInstruction { target: utf16(&target), data: utf16(&data) },
+        machine::Token::Characters(run) => Token::Text(utf16(&run)),
+        machine::Token::Eof => Token::End,
+    }
+}

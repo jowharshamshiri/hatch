@@ -1,0 +1,22 @@
+-- Copyright 2026 The hatch contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- input.rt: loop invariants and measures.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Input {𝓁} ⦃this_target : ThisTarget⦄ where
+from Rattle.hatch.crate.given {𝓁} use
+    input-impl-Input-let_go-given, input-impl-Input-insert-given
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use length, ⊤, ◌-◌, ◌+◌, ◌<◌, ◌≤◌, ◌≡◌
+
+abbrev pub input-impl-Input-let_go : input-impl-Input-let_go-given
+input-impl-Input-let_go = record {
+  loop-mark = λ now. ⊤;
+}
+
+abbrev pub input-impl-Input-insert : input-impl-Input-insert-given
+input-impl-Input-insert = record {
+  loop-c = λ now. ⊤;
+  loop-mark = λ now. ⊤;
+}

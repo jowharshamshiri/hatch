@@ -1,0 +1,32 @@
+-- Copyright 2026 The hatch contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- chars.rt: loop invariants and measures.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Chars {𝓁} ⦃this_target : ThisTarget⦄ where
+from Rattle.hatch.crate.given {𝓁} use
+    chars-code_points-given, chars-utf16-given, chars-string-given, chars-of_str-given
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use length, ⊤, ◌-◌, ◌+◌, ◌<◌, ◌≤◌, ◌≡◌
+
+abbrev pub chars-code_points : chars-code_points-given
+chars-code_points = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.text - now.i;
+}
+
+abbrev pub chars-utf16 : chars-utf16-given
+chars-utf16 = record {
+  loop-c = λ now. ⊤;
+}
+
+abbrev pub chars-string : chars-string-given
+chars-string = record {
+  loop-c = λ now. ⊤;
+}
+
+abbrev pub chars-of_str : chars-of_str-given
+chars-of_str = record {
+  loop-c = λ now. ⊤;
+}

@@ -1,0 +1,446 @@
+// Copyright 2026 The hatch contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Runs hatch on the cases of html5lib-tests and of web-platform-tests that this folder holds, read from the unchanged files: the tokens
+//! of the first, the trees of the second, and what a page of the second writes. Each case runs twice, with its input whole and a character
+//! at a time.
+
+#![dialect(Rust)]
+
+mod json;
+
+use hatch::tokenizer::{Tag, Text, Token, Tokenizer};
+use hatch::{Options, Parser, Progress, write_children_utf16, write_utf16};
+use json::Value;
+use nest::name::{self, Namespace};
+use nest::node::{Dom, Kind, NodeId};
+use std::fs;
+use std::process::ExitCode;
+
+const TOKENS: [(&str, usize); 13] = [
+    ("contentModelFlags", 24), ("domjs", 56), ("entities", 80), ("escapeFlag", 9), ("namedEntities", 4210), ("numericEntities", 336),
+    ("pendingSpecChanges", 1), ("test1", 69), ("test2", 46), ("test3", 1802), ("test4", 85), ("unicodeChars", 323),
+    ("unicodeCharsProblematic", 5),
+];
+
+/// The files whose cases need scripts to run.
+const SCRIPTED: [&str; 4] = ["scripted_adoption01.dat", "scripted_ark.dat", "scripted_foster01.dat", "scripted_webkit01.dat"];
+
+/// The cases of the other files, of which 28 have scripting off.
+const TREES: usize = 1963;
+
+/// Cases whose trees have what the steps of `selectedcontent`, an element, put there. The parser does not.
+const LEFT_OUT: usize = 4;
+
+/// The rows of the table in serializing.html.
+const ROWS: usize = 29;
+
+fn text_of(units: &[u16]) -> String {
+    String::from_utf16_lossy(units)
+}
+
+fn units(text: &str) -> Vec<u16> {
+    text.encode_utf16().collect()
+}
+
+/// Reads `\uHHHH` in a case that is escaped twice.
+fn unescaped(text: &str, twice: bool) -> Vec<u16> {
+    let given = units(text);
+    if !twice {
+        return given;
+    }
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < given.len() {
+        if i + 6 <= given.len() && given[i] == '\\' as u16 && given[i + 1] == 'u' as u16 {
+            let digits = text_of(&given[i + 2..i + 6]);
+            out.push(u16::from_str_radix(&digits, 16).expect("four hexadecimal digits"));
+            i += 6;
+        } else {
+            out.push(given[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn wanted_id(value: &Value, twice: bool) -> Option<Vec<u16>> {
+    match value {
+        Value::Null => None,
+        _ => Some(unescaped(value.text(), twice)),
+    }
+}
+
+/// A tag as text, its attributes in the order of their names.
+fn tag_line(kind: &str, name: &[u16], mut attributes: Vec<(Vec<u16>, Vec<u16>)>, closing: bool) -> String {
+    attributes.sort();
+    format!("{kind} {name:?} {attributes:?} {closing}")
+}
+
+fn add_text(lines: &mut Vec<String>, run: &mut Vec<u16>) {
+    if !run.is_empty() {
+        lines.push(format!("text {run:?}"));
+        run.clear();
+    }
+}
+
+fn wanted_tokens(tokens: &[Value], twice: bool) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut run = Vec::new();
+    for token in tokens {
+        let token = token.list();
+        let kind = token[0].text();
+        if kind == "Character" {
+            run.extend(unescaped(token[1].text(), twice));
+            continue;
+        }
+        add_text(&mut lines, &mut run);
+        lines.push(match kind {
+            "DOCTYPE" => format!("doctype {:?} {:?} {:?} {}", wanted_id(&token[1], twice), wanted_id(&token[2], twice), wanted_id(&token[3], twice),
+                !token[4].truth()),
+            "StartTag" => {
+                let mut attributes = Vec::new();
+                for (name, value) in token[2].members() {
+                    attributes.push((unescaped(name, twice), unescaped(value.text(), twice)));
+                }
+                tag_line("start", &unescaped(token[1].text(), twice), attributes, token.len() > 3 && token[3].truth())
+            }
+            "EndTag" => format!("end {:?}", unescaped(token[1].text(), twice)),
+            "Comment" => format!("comment {:?}", unescaped(token[1].text(), twice)),
+            "ProcessingInstruction" => format!("instruction {:?} {:?}", unescaped(token[1].text(), twice), unescaped(token[2].text(), twice)),
+            other => panic!("a token of the unknown kind {other}"),
+        });
+    }
+    add_text(&mut lines, &mut run);
+    lines
+}
+
+fn start_line(tag: &Tag) -> String {
+    tag_line("start", tag.name(), tag.attributes().to_vec(), tag.is_self_closing())
+}
+
+/// The tokens of `input`, which is given in pieces of `size` units.
+fn tokens(input: &[u16], size: usize, state: Text, last: Option<&str>) -> Vec<String> {
+    let mut tokenizer = Tokenizer::new();
+    tokenizer.set_text(state);
+    if let Some(last) = last {
+        tokenizer.set_last_start_tag(last);
+    }
+    let mut pieces = input.chunks(size);
+    let mut lines = Vec::new();
+    let mut run = Vec::new();
+    loop {
+        let line = match tokenizer.next() {
+            Ok(Some(Token::Text(more))) => {
+                run.extend(more);
+                continue;
+            }
+            Ok(None) => {
+                match pieces.next() {
+                    Some(piece) => tokenizer.feed_utf16(piece).expect("the input is open"),
+                    None => tokenizer.end(),
+                }
+                continue;
+            }
+            Ok(Some(Token::End)) => break,
+            Ok(Some(Token::Doctype { name, public_id, system_id, force_quirks })) => format!("doctype {name:?} {public_id:?} {system_id:?} {force_quirks}"),
+            Ok(Some(Token::StartTag(tag))) => start_line(&tag),
+            Ok(Some(Token::EndTag(tag))) => format!("end {:?}", tag.name()),
+            Ok(Some(Token::Comment(data))) => format!("comment {data:?}"),
+            Ok(Some(Token::ProcessingInstruction { target, data })) => format!("instruction {target:?} {data:?}"),
+            Err(error) => format!("error: {error}"),
+        };
+        add_text(&mut lines, &mut run);
+        let failed = line.starts_with("error");
+        lines.push(line);
+        if failed {
+            break;
+        }
+    }
+    add_text(&mut lines, &mut run);
+    lines
+}
+
+/// How the cases went.
+struct Count {
+    run: usize,
+    failed: usize,
+}
+
+impl Count {
+    fn check(&mut self, passed: bool, what: &str) {
+        self.run += 1;
+        if !passed {
+            self.failed += 1;
+            println!("FAILED {what}");
+        }
+    }
+}
+
+fn read(path: &str) -> String {
+    match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) => panic!("{path}: {error}"),
+    }
+}
+
+fn run_tokens(count: &mut Count) {
+    for (file, expected) in TOKENS {
+        let path = format!("html5lib/tokenizer/{file}.test");
+        let cases = json::read(&path, &read(&path));
+        let before = count.run;
+        for case in cases.member("tests").expect("tests").list() {
+            let twice = case.member("doubleEscaped").is_some_and(|value| value.truth());
+            let input = unescaped(case.member("input").expect("an input").text(), twice);
+            let wanted = wanted_tokens(case.member("output").expect("an output").list(), twice);
+            let last = case.member("lastStartTag").map(|name| name.text());
+            let mut states = Vec::new();
+            match case.member("initialStates") {
+                Some(names) => for name in names.list() {
+                    states.push(match name.text() {
+                        "Data state" => Text::Data,
+                        "RCDATA state" => Text::Rcdata,
+                        "RAWTEXT state" => Text::Rawtext,
+                        "Script data state" => Text::Script,
+                        "PLAINTEXT state" => Text::Plaintext,
+                        "CDATA section state" => Text::Cdata,
+                        other => panic!("{path}: the unknown state {other}"),
+                    });
+                },
+                None => states.push(Text::Data),
+            }
+            for state in states {
+                let whole = tokens(&input, input.len().max(1), state, last);
+                let pieces = tokens(&input, 1, state, last);
+                let passed = whole == wanted && pieces == wanted;
+                count.check(passed, &format!("{path}, {state:?}: {}", case.member("description").expect("a description").text()));
+                if !passed {
+                    println!("  wanted {wanted:?}\n  whole  {whole:?}\n  pieces {pieces:?}");
+                }
+            }
+        }
+        assert_eq!(count.run - before, expected, "the cases of {path}");
+    }
+}
+
+/// A case of a .dat file.
+#[derive(Default, Clone)]
+struct Case {
+    sections: Vec<(String, String)>,
+}
+
+impl Case {
+    fn section(&self, name: &str) -> Option<&str> {
+        for (known, text) in &self.sections {
+            if known.as_str() == name {
+                return Some(text.strip_suffix('\n').unwrap_or(text));
+            }
+        }
+        None
+    }
+}
+
+/// The cases of a .dat file, divided as the suite's resources/test.js divides them.
+fn cases(text: &str) -> Vec<Case> {
+    let text = text.strip_suffix('\n').unwrap_or(text);
+    let mut out = Vec::new();
+    let mut case = Case::default();
+    for line in text.split_inclusive('\n') {
+        let heading = match line.strip_prefix('#') {
+            Some(rest) => rest.trim(),
+            None => "",
+        };
+        if heading.is_empty() {
+            if let Some((_, section)) = case.sections.last_mut() {
+                section.push_str(line);
+            }
+            continue;
+        }
+        let described = matches!(case.sections.last(), Some((name, _)) if name.as_str() == "description");
+        if !case.sections.is_empty() && (heading == "description" || (heading == "data" && !described)) {
+            // The empty line between two cases.
+            if let Some((_, section)) = case.sections.last_mut() {
+                section.pop();
+            }
+            out.push(case);
+            case = Case::default();
+        }
+        case.sections.push((heading.to_string(), String::new()));
+    }
+    out.push(case);
+    out
+}
+
+fn prefix(namespace: &Namespace) -> &'static str {
+    match namespace {
+        Namespace::MathMl => "math ",
+        Namespace::Svg => "svg ",
+        Namespace::XLink => "xlink ",
+        Namespace::Xml => "xml ",
+        Namespace::Xmlns => "xmlns ",
+        _ => "",
+    }
+}
+
+/// The tree under `root`, as the suite's resources/test.js writes it.
+fn tree(dom: &mut Dom, root: NodeId) -> String {
+    dom.normalize(root).expect("a tree");
+    let mut lines: Vec<String> = Vec::new();
+    // What a template holds comes after a line of its own.
+    let mut work: Vec<(NodeId, usize)> = Vec::new();
+    for &child in dom.children(root).expect("a node").iter().rev() {
+        work.push((child, 0));
+    }
+    while let Some((id, depth)) = work.pop() {
+        let pad = " ".repeat(2 * depth + 1);
+        let node = dom.node(id).expect("a node");
+        let mut below = depth + 1;
+        let mut holder = id;
+        match &node.kind {
+            Kind::Doctype { name, public_id, system_id } => {
+                let ids = if public_id.is_empty() && system_id.is_empty() {
+                    String::new()
+                } else {
+                    format!(" \"{}\" \"{}\"", text_of(public_id), text_of(system_id))
+                };
+                lines.push(format!("|{pad}<!DOCTYPE {}{ids}>", text_of(name)));
+            }
+            Kind::Comment(data) => lines.push(format!("|{pad}<!-- {} -->", text_of(data))),
+            Kind::ProcessingInstruction { target, data, .. } => lines.push(format!("|{pad}<?{} {}?>", text_of(target), text_of(data))),
+            Kind::Text(data) => lines.push(format!("|{pad}\"{}\"", text_of(data))),
+            Kind::Element(element) => {
+                lines.push(format!("|{pad}<{}{}>", prefix(&element.namespace), text_of(&element.local)));
+                let mut attributes = Vec::new();
+                for attribute in &element.attributes {
+                    attributes.push((units(&format!("{}{}", prefix(&attribute.namespace), text_of(&attribute.local))), text_of(&attribute.value)));
+                }
+                attributes.sort();
+                for (name, value) in attributes {
+                    lines.push(format!("|{pad}  {}=\"{value}\"", text_of(&name)));
+                }
+                if let Some(contents) = element.template_contents {
+                    lines.push(format!("|{pad}  content"));
+                    holder = contents;
+                    below = depth + 2;
+                }
+            }
+            _ => lines.push(format!("|{pad}a node of another kind")),
+        }
+        for &child in dom.children(holder).expect("a node").iter().rev() {
+            work.push((child, below));
+        }
+    }
+    lines.join("\n")
+}
+
+fn finish(dom: &mut Dom, parser: &mut Parser, input: &[u8], size: usize) -> Result<(), String> {
+    let mut pieces = input.chunks(size);
+    loop {
+        match parser.run(dom) {
+            Ok(Progress::Script(_)) => parser.script_done().expect("a script"),
+            Ok(Progress::Done) => return Ok(()),
+            Ok(Progress::NeedInput) => match pieces.next() {
+                Some(piece) => parser.feed(piece).expect("the input is open"),
+                None => parser.end(),
+            },
+            Ok(other) => return Err(format!("{other:?}")),
+            Err(error) => return Err(format!("{error:?}")),
+        }
+    }
+}
+
+/// The tree of a case's input, given in pieces of `size` bytes.
+fn case_tree(case: &Case, size: usize) -> Result<String, String> {
+    let input = case.section("data").expect("data").as_bytes();
+    let options = Options::new().scripting(case.section("script-off").is_none());
+    let mut dom = Dom::new();
+    let document = dom.create_document(true, b"text/html").expect("room");
+    let Some(context) = case.section("document-fragment") else {
+        let mut parser = Parser::new(document, options);
+        finish(&mut dom, &mut parser, input, size)?;
+        return Ok(tree(&mut dom, document));
+    };
+    let (namespace, local) = match context.split_once(' ') {
+        Some(("svg", local)) => (Namespace::Svg, local),
+        Some(("math", local)) => (Namespace::MathMl, local),
+        Some((other, _)) => panic!("the unknown namespace {other}"),
+        None => (Namespace::Html, context),
+    };
+    let element = dom.create_element(document, namespace, None, units(local)).expect("room");
+    let mut parser = Parser::for_fragment(&mut dom, element, options).expect("an element");
+    finish(&mut dom, &mut parser, input, size)?;
+    let fragment = parser.into_fragment(&mut dom).expect("the end");
+    Ok(tree(&mut dom, fragment))
+}
+
+fn run_trees(count: &mut Count) {
+    let mut left_out = 0;
+    let mut files = 0;
+    let before = count.run;
+    let mut names: Vec<String> = Vec::new();
+    for entry in fs::read_dir("wpt/parsing").expect("the folder wpt/parsing") {
+        names.push(entry.expect("a file").file_name().into_string().expect("a name in UTF-8"));
+    }
+    names.sort();
+    for name in names {
+        if SCRIPTED.contains(&name.as_str()) {
+            continue;
+        }
+        files += 1;
+        for case in cases(&read(&format!("wpt/parsing/{name}"))) {
+            let data = case.section("data").expect("data");
+            if data.contains("<selectedcontent>") {
+                left_out += 1;
+                continue;
+            }
+            let wanted = case.section("document").expect("a tree");
+            let whole = case_tree(&case, data.len().max(1));
+            let pieces = case_tree(&case, 1);
+            let passed = matches!(&whole, Ok(tree) if tree.as_str() == wanted) && whole == pieces;
+            count.check(passed, &format!("{name}: {data}"));
+            if !passed {
+                println!("wanted\n{wanted}\nwhole\n{}\npieces\n{}", whole.unwrap_or_else(|error| error), pieces.unwrap_or_else(|error| error));
+            }
+        }
+    }
+    assert_eq!(files, 58, "the files of wpt/parsing");
+    assert_eq!(left_out, LEFT_OUT, "the cases with selectedcontent");
+    assert_eq!(count.run - before, TREES, "the cases of wpt/parsing");
+}
+
+/// The page's own elements against its own table, as its script compares them.
+fn run_written(count: &mut Count) {
+    let path = "wpt/serializing/serializing.html";
+    let page = read(path);
+    let (_, rest) = page.split_once("var expected = ").expect("the table");
+    let (table, _) = rest.split_once(";\n\n").expect("the table's end");
+    let table = json::read(path, table);
+    let mut dom = Dom::new();
+    let document = dom.create_document(true, b"text/html").expect("room");
+    let mut parser = Parser::new(document, Options::new().scripting(true));
+    finish(&mut dom, &mut parser, page.as_bytes(), page.len()).expect("a page");
+    let holder = dom.get_element_by_id(document, &name::ascii(b"test")).expect("a tree").expect("the element");
+    let elements = dom.element_children(holder).expect("a tree");
+    assert_eq!((table.list().len(), elements.len()), (ROWS, ROWS), "the rows of {path}");
+    for (row, &element) in table.list().iter().zip(&elements) {
+        let (inside, whole) = (row.list()[0].text(), row.list()[1].text());
+        let passed = write_children_utf16(&dom, element, true) == Ok(units(inside)) && write_utf16(&dom, element, true) == Ok(units(whole));
+        count.check(passed, &format!("{path}: {whole}"));
+    }
+}
+
+fn main() -> ExitCode {
+    // `tokens`, `trees` or `written` runs only those.
+    let only = std::env::args().nth(1);
+    let mut failed = 0;
+    for (what, run) in [("tokens", run_tokens as fn(&mut Count)), ("trees", run_trees), ("written", run_written)] {
+        if only.as_deref().is_some_and(|name| name != what) {
+            continue;
+        }
+        let mut count = Count { run: 0, failed: 0 };
+        run(&mut count);
+        println!("{what}: {} of {} cases pass, whole and in pieces", count.run - count.failed, count.run);
+        failed += count.failed;
+    }
+    if failed == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}

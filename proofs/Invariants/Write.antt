@@ -1,0 +1,27 @@
+-- Copyright 2026 The hatch contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- write.rt: loop invariants and measures.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Write {𝓁} ⦃this_target : ThisTarget⦄ where
+from Rattle.hatch.crate.given {𝓁} use
+    write-push_children-given, write-write_list-given
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use length, ⊤, ◌-◌, ◌+◌, ◌<◌, ◌≤◌, ◌≡◌
+
+abbrev pub write-push_children : write-push_children-given
+write-push_children = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. now.i;
+}
+
+abbrev pub write-write_list : write-write_list-given
+write-write_list = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. now.i;
+  loop-work = λ now. ⊤;
+  loop-work-measure = λ now. now.fuel;
+  loop-a = λ now. ⊤;
+  loop-l = λ now. ⊤;
+}

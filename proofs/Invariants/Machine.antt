@@ -1,0 +1,77 @@
+-- Copyright 2026 The hatch contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- machine.rt: loop invariants and measures.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Machine {𝓁} ⦃this_target : ThisTarget⦄ where
+from Rattle.hatch.crate.given {𝓁} use
+    machine-ahead-given, machine-impl-Machine-check_duplicate_attribute-given, machine-impl-Machine-data_run-given, machine-impl-Machine-emit_temp-given, machine-impl-Machine-flush_char_ref-given, machine-impl-Machine-next_token-given, machine-impl-Machine-step-given, machine-is_literal-given, machine-is_literal_ignoring_case-given, machine-longest_reference-given, machine-same-given
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use length, ⊤, ◌-◌, ◌+◌, ◌<◌, ◌≤◌, ◌≡◌
+
+abbrev pub machine-ahead : machine-ahead-given
+machine-ahead = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.literal - now.i;
+}
+
+abbrev pub machine-impl-Machine-check_duplicate_attribute : machine-impl-Machine-check_duplicate_attribute-given
+machine-impl-Machine-check_duplicate_attribute = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. now.last - now.i;
+}
+
+abbrev pub machine-impl-Machine-data_run : machine-impl-Machine-data_run-given
+machine-impl-Machine-data_run = record {
+  loop-fuel = λ now. ⊤;
+  loop-fuel-measure = λ now. now.fuel;
+}
+
+abbrev pub machine-impl-Machine-emit_temp : machine-impl-Machine-emit_temp-given
+machine-impl-Machine-emit_temp = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub machine-impl-Machine-flush_char_ref : machine-impl-Machine-flush_char_ref-given
+machine-impl-Machine-flush_char_ref = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub machine-impl-Machine-next_token : machine-impl-Machine-next_token-given
+machine-impl-Machine-next_token = record {
+  loop-fuel = λ now. ⊤;
+  loop-fuel-measure = λ now. now.fuel;
+}
+
+abbrev pub machine-impl-Machine-step : machine-impl-Machine-step-given
+machine-impl-Machine-step = record {
+  loop-b = λ now. ⊤;
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. now.length - now.i;
+}
+
+abbrev pub machine-is_literal : machine-is_literal-given
+machine-is_literal = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub machine-is_literal_ignoring_case : machine-is_literal_ignoring_case-given
+machine-is_literal_ignoring_case = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub machine-longest_reference : machine-longest_reference-given
+machine-longest_reference = record {
+  loop-ahead = λ now. ⊤;
+}
+
+abbrev pub machine-same : machine-same-given
+machine-same = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.a - now.i;
+}

@@ -1,0 +1,40 @@
+// Copyright 2026 The hatch contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! HTML read into a tree as browsers read it, a whole document or a fragment, whole or in pieces, and a tree written as HTML. The
+//! tree is that of the can nest.
+//!
+//! ```rattle
+//! let mut dom = Dom::new();                            // nest's
+//! let document = hatch::parse(&mut dom, b"<p>Hi")?;    // bytes in, a nest document out
+//! let text: String = hatch::write(&dom, document)?;    // <html><head></head><body><p>Hi</p></body></html>
+//! ```
+//!
+//! Every function ends, does not panic, stays in bounds and does nothing beside its result but allocate, whatever it is given. That
+//! the tree is the HTML Standard's is tested, not proved. It is no sanitizer: what is written may be read back as another tree.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod chars;
+mod error;
+mod input;
+mod machine;
+mod modes;
+mod parser;
+pub mod tokenizer;
+mod tree;
+mod write;
+
+pub use error::HtmlError;
+pub use parser::{Options, Parser, Progress, encoding_of_content, parse, parse_fragment};
+pub use write::{write, write_children, write_children_utf16, write_utf16};
+
+/// How many attributes an element may have. A tag's count with those of a name that it has already.
+pub const MAX_ATTRIBUTES: usize = 1024;
+
+/// How many nodes one parser may look at for the places that `<template for>` fills.
+pub const MAX_PATCHING: usize = 16_777_216;
+
+#[cfg(test)]
+mod tests;

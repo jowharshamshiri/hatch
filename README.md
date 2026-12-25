@@ -1,0 +1,272 @@
+# hatch
+
+HTML read into a tree as browsers read it, for a program that is no browser: a whole document or a fragment, at once or in pieces. And a tree written as HTML. The
+tree is that of the can [nest](https://github.com/jowharshamshiri/nest).
+
+```rattle
+use hatch::HtmlError;
+use nest::name::{self, Namespace};
+use nest::node::Dom;
+
+/// The document that `html` is, written as a parser understands it.
+fn tidy(html: &[u8]) -> Result<String, HtmlError> {
+    let mut dom = Dom::new();
+    let document = hatch::parse(&mut dom, html)?;
+    dom.take_effects();    // nest's notes on every change, for programs that act on them
+    hatch::write(&dom, document)
+}
+
+/// What `html` is within a `div`.
+fn tidy_part(html: &[u8]) -> Result<String, HtmlError> {
+    let mut dom = Dom::new();
+    let document = dom.create_document(true, b"text/html")?;
+    let div = dom.create_element(document, Namespace::Html, None, name::ascii(b"div"))?;
+    let fragment = hatch::parse_fragment(&mut dom, div, html)?;
+    dom.take_effects();
+    hatch::write(&dom, fragment)
+}
+
+// tidy(b"<p>Hi")? is "<html><head></head><body><p>Hi</p></body></html>"
+// tidy_part(b"<p>One<p>Two & <b>more")? is "<p>One</p><p>Two &amp; <b>more</b></p>"
+```
+
+- **hatch is no sanitizer.** It keeps scripts and all else that is dangerous. What it writes [may be read back as another tree](#what-is-not-read-back), in which text has become
+  markup. A program that takes out what it does not trust has to know that list.
+- **Any input gives a tree,** as in a browser, or an error that names a [limit](#limits). Mistakes in the markup are put right in silence.
+- **Proved:** every function ends, does not panic and stays in bounds, whatever it is given. **Only tested:** that the tree is the HTML Standard's, on 9,038 cases. See
+  [What is proved](#what-is-proved).
+
+## Interface
+
+```rattle
+pub fn parse(dom: &mut Dom, html: &[u8]) -> Result<NodeId, HtmlError>;
+pub fn parse_fragment(dom: &mut Dom, context: NodeId, html: &[u8]) -> Result<NodeId, HtmlError>;
+
+pub fn write(dom: &Dom, node: NodeId) -> Result<String, HtmlError>;
+pub fn write_children(dom: &Dom, node: NodeId) -> Result<String, HtmlError>;
+pub fn write_utf16(dom: &Dom, node: NodeId, scripting: bool) -> Result<DomString, HtmlError>;
+pub fn write_children_utf16(dom: &Dom, node: NodeId, scripting: bool) -> Result<DomString, HtmlError>;
+
+pub struct Options;
+impl Options {
+    pub fn new() -> Options;                          // all of these off
+    pub fn scripting(self, on: bool) -> Options;
+    pub fn run_scripts(self, on: bool) -> Options;
+    pub fn srcdoc(self, on: bool) -> Options;
+    pub fn pause_in_scripts(self, on: bool) -> Options;
+}
+
+pub struct Parser;
+impl Parser {
+    pub fn new(document: NodeId, options: Options) -> Parser;
+    pub fn for_fragment(dom: &mut Dom, context: NodeId, options: Options) -> Result<Parser, HtmlError>;
+    pub fn feed(&mut self, bytes: &[u8]) -> Result<(), HtmlError>;
+    pub fn feed_str(&mut self, text: &str) -> Result<(), HtmlError>;
+    pub fn feed_utf16(&mut self, text: &[u16]) -> Result<(), HtmlError>;
+    pub fn end(&mut self);
+    pub fn run(&mut self, dom: &mut Dom) -> Result<Progress, HtmlError>;
+    pub fn step(&mut self, dom: &mut Dom) -> Result<Progress, HtmlError>;
+    pub fn is_at_script(&self) -> bool;
+    pub fn insert(&mut self, text: &[u16]) -> Result<(), HtmlError>;
+    pub fn script_done(&mut self) -> Result<(), HtmlError>;
+    pub fn begin_script(&mut self);
+    pub fn open(&self) -> &[NodeId];
+    pub fn position(&self) -> (u32, u32);
+    pub fn declared_encoding(&self) -> Option<&str>;
+    pub fn left_out(&self) -> &[NodeId];
+    pub fn into_fragment(self, dom: &mut Dom) -> Result<NodeId, HtmlError>;
+}
+
+pub enum Progress { Token, NeedInput, Script(NodeId), Paused, Done }
+pub enum HtmlError { TooManyNodes, TooDeep, TooManyAttributes, TooMuchPatching, InvalidContext, InvalidNode, Ended, NotAtScript, NotDone, Tree(Exception) }
+
+pub const MAX_ATTRIBUTES: usize = 1024;
+pub const MAX_PATCHING: usize = 16_777_216;
+pub fn encoding_of_content(content: &str) -> Option<String>;
+
+pub mod tokenizer;    // Tokenizer, Token, Tag, Text
+```
+
+## Reading at once
+
+- **`parse`** takes bytes of UTF-8 and makes a new document. **`parse_fragment`** makes a DocumentFragment of what the bytes are within `context`: an element, or the contents
+  of a template. A `<td>` counts in a `tr` and not in a `div`. The context's name, namespace and attributes, the forms around it and the mode of its document count, and
+  nothing of it is changed.
+- **After an error** the store has as many nodes as before.
+- **The store:** nest never uses a released node's place again, so a program that reads many documents makes a new `Dom` for each.
+- **Effects:** nest notes each change until `take_effects` takes the notes. Ordinary markup leaves 3 or 4 of them for each node. hatch leaves them, since some may be
+  the program's own from before. Take them after each parse, and drop them if they are of no use.
+- **Scripts** are never run. Those of a fragment are marked as started, as `innerHTML` does.
+
+## Reading in pieces
+
+```rattle
+/// Reads a document from its pieces. In place of them could be a file or a connection.
+#[partial]
+fn read(dom: &mut Dom, pieces: &[&[u8]]) -> Result<NodeId, HtmlError> {
+    let document = dom.create_document(true, b"text/html")?;
+    let mut parser = Parser::new(document, Options::new());
+    let mut rest = pieces.iter();
+    loop {
+        match parser.run(dom)? {
+            Progress::NeedInput => match rest.next() {
+                Some(bytes) => parser.feed(bytes)?,
+                None => parser.end(),
+            },
+            Progress::Script(_) => parser.script_done()?,
+            Progress::Done => return Ok(document),
+            Progress::Token | Progress::Paused => {}
+        }
+        dom.take_effects();
+    }
+}
+```
+
+| Part | What it does |
+|---|---|
+| `feed`, `feed_str`, `feed_utf16` | Add input, cut anywhere: the tree is the same. Only `feed` drops a byte order mark, and makes U+FFFD of each wrong sequence |
+| `run` | Reads what there is, as far as the end of the next script |
+| `step` | Reads one token, a run of characters being one, and gives `Token`. For a program that has something to do between two |
+| `Script(element)` | The end of a `script`, which is in the tree. Do what is to be done, then call `script_done` |
+| `insert` | At a script: text to be read before the rest, as `document.write` gives it. Until `script_done`, `run` and `step` read that and no further, and then give `NeedInput` |
+| `begin_script` | Makes the place where the parser is one for `insert`, for a script that the program had put off |
+| `open`, `position` | The open elements, outermost first; the line and the column, from 1, of what is read next. A column counts UTF-16 units |
+| `declared_encoding` | The label in the first `meta` that has one. **hatch reads UTF-8 only:** convert other bytes and begin again |
+| `left_out` | Nodes that the parser made and found no place for, or took out of the tree, as `<template for>` does. A script may hold them, so they are the program's to release. Until then they count towards the store's limit, and keep `release_tree` from releasing the document. A number may be there twice, and the program may have given a node a place since. `parse` and `parse_fragment` release them |
+| `into_fragment` | The fragment, after `Done`. Before that it releases what was read, and gives `NotDone`: so give up a fragment by it too |
+
+After an error a `Parser` gives that error always, and the tree stays as far as it came.
+
+| Option | On |
+|---|---|
+| `scripting` | The program runs scripts, so what is in `noscript` is text and no markup |
+| `run_scripts` | A fragment's scripts are not marked as started: they may run once they are in a document |
+| `srcdoc` | The document is that of an `iframe` with `srcdoc`, which needs no doctype to be out of quirks mode |
+| `pause_in_scripts` | `Paused` tells that something was put into a `script` in the middle of a token, for a browser that has to run it then. Call `run` again to go on |
+
+## Writing
+
+`write` gives the node and what is in it; `write_children` only what is in it. Of a document or a fragment both give the children. The forms with `_utf16` keep half of a surrogate pair,
+which `String` cannot have: it is U+FFFD there. With `scripting`, what is in `noscript` is written as it is.
+
+| Node | Written |
+|---|---|
+| Element | `<name`, its attributes in order as ` name="value"`, escaped, `>`; what is in it; `</name>`, but for the void elements such as `br`. A template's contents as what is in it |
+| Text, CDATA | With `&`, `<`, `>` and the no-break space escaped. As it is in `script`, `style`, `xmp`, `iframe`, `noembed`, `noframes` and `plaintext` |
+| Comment, processing instruction, doctype | `<!--data-->`, `<?target data?>`, `<!DOCTYPE name>` |
+
+### What is not read back
+
+The HTML Standard writes these so that reading gives another tree. **Text can become markup that way, and not only in trees that a program made:** the parser itself makes
+trees that are read back differently. From `<form><math><mtext></form><form><mglyph><style></math><img src=x>` it makes a `style` with a text in it, and no image. Written and read
+again, that has an `img` element: a form within a form is dropped, so that `style` is MathML's, whose text is markup.
+
+| In the tree | Read back |
+|---|---|
+| A comment with `-->` in it, a processing instruction with `>` | Ends there, and the rest is markup |
+| A text in `script`, `style` or another element whose text is written as it is, with that element's end tag in it | The element ends there, and the rest is markup |
+| A name of an element or attribute that markup cannot give | Something else |
+| Text that is `noscript`'s, if one side has scripting on and the other not | Markup, or text |
+| Elements within each other as no markup gives them: `p` in `p`, a form in a form, `a` in `a`. The parser makes some of these itself, from tags in the wrong order | Beside each other, or fewer |
+| A line break at the start of `pre`, `textarea` or `listing` | Gone |
+| Texts beside each other, an empty text, CDATA | One text, none, a text |
+| A doctype's identifiers, and with them the quirks mode | Gone |
+| What comes after `plaintext` | Its text |
+
+## Errors
+
+| `HtmlError` | When |
+|---|---|
+| `TooManyNodes`, `TooDeep`, `TooManyAttributes`, `TooMuchPatching` | A [limit](#limits) is reached |
+| `InvalidContext` | The context is no element and no template's contents; or `into_fragment` of a parser for a document |
+| `InvalidNode` | The number names no node; or, for a parser, no HTML document; or, for writing, an `Attr` |
+| `Ended` | Input after `end` |
+| `NotAtScript` | `insert` or `script_done`, and the parser is at no script |
+| `NotDone` | `into_fragment` before the end |
+| `Tree(exception)` | nest refused a change. That is so after the program changed the tree under the parser in a way that it cannot go on from, such as releasing an open element. No input alone is known to bring it about |
+
+An error holds nothing of the input.
+
+## Limits
+
+| Limit | Error | |
+|---|---|---|
+| Nodes: 100,000 in a store | `TooManyNodes` | Yours to choose, by `Dom::with_limit` |
+| Depth: 256 ancestors | `TooDeep` | nest's. Browsers put deeper elements beside each other instead |
+| Templates within templates: 256 | `TooDeep` | Each template's contents begin a depth of their own |
+| Attributes of an element: 1,024 | `TooManyAttributes` | **The whole parse ends there, not only the tag.** Doubled ones count, and so do those that later `<html>` and `<body>` tags add |
+| Nodes looked at for the places of `<template for>`: 16,777,216 for one parser | `TooMuchPatching` | |
+
+- **The length of the input has no limit:** count what you feed.
+- **Few bytes can make many nodes:** 1.7 kB of `<p><b id=1>x</p>`, each with another `id`, make 5,254. Only the limit on nodes bounds that.
+- **Memory:** 4 bytes for each character that is not read yet, and the tree. What was read is let go.
+- **Time** grows with the input, and for each token with the depth. On one ordinary machine, with proofs off:
+
+  | Input | Time |
+  |---|---|
+  | 3.1 MB of paragraphs, 400,000 nodes | 0.34 s |
+  | 49,000 templates beside each other | 0.06 s |
+  | 49,000 elements in a table that have to go before it | 0.3 s |
+  | `<b><div>`, 99,000 elements and `</b>`, which moves them all | 1.3 s |
+  | Templates that look for places until the limit | 0.3 s |
+
+  The third and the fourth grow with the square of the number, since the children of a node are a plain list. The limit on nodes bounds them too.
+
+Nothing recurses on the input. A tree that a program made is written whatever its depth.
+
+## Tokens without a tree
+
+```rattle
+let mut tokenizer = Tokenizer::new();
+tokenizer.feed_str("<a href='/x'>")?;
+while let Some(token) = tokenizer.next()? {
+    // Token::StartTag(tag), whose name and attributes are in UTF-16
+}
+```
+
+**A tokenizer alone does not read as a browser does.** Whether `<` begins a tag depends on the element. After the start tag of `script`, `style`, `title`, `textarea` and
+the others that `Text` names, call `set_text` with how to read on, or their text gives tags that are none. `set_last_start_tag` says which end tag ends the text if the start tag was not in the input. If tags matter for safety,
+use a `Parser`.
+
+`next` gives `None` when it needs more input, and `Token::End` at the end, each time. One text may come as several tokens.
+
+## What is proved
+
+`rack build` checks these claims, with Rattle toolchain 0.3.58.
+
+- **Total:** every function but the `Display` of errors ends, does not panic and stays in bounds, whatever it is given, and does nothing beside its result but allocate. Allocation can still fail
+  when memory runs out.
+
+**Only tested:**
+
+- That tokens, trees and text are the standard's. `conformance/` runs hatch on 7,046 cases of tokens of
+  [html5lib-tests](https://github.com/html5lib/html5lib-tests), and on 1,963 trees and 29 rows of written markup of [web-platform-tests](https://github.com/web-platform-tests/wpt).
+- That pieces give what the whole gives: those tokens and trees are also read a character or a byte at a time, and one hard document is cut at each byte.
+- That the parser comes to the end. It counts its steps, and would give `Tree(Exception::Corrupt)` if they ran out.
+
+`tools/mutants.sh` breaks hatch in 105 places, one at a time, and a test or a case fails for each.
+
+Rattle is experimental research software: a proof is checked by that toolchain, under the assumptions that the toolchain's proof report
+states. A program built with proofs off has only the tests.
+
+## Standard
+
+The [HTML Standard](https://html.spec.whatwg.org/) at commit `da2035843288f2058aadf19d7b9bba80e7bc2502`: section 13.2, "Parsing HTML documents", 13.3, "Serializing HTML
+fragments", and 13.4, "Parsing HTML fragments". SVG and MathML in HTML are read by its rules. `<template for>`, which fills a place that processing instructions mark, and processing
+instructions in HTML are new there and may still change. Where hatch differs:
+
+- The limits above.
+- A declarative shadow root is a plain template, since nest has no shadow trees.
+- The contents of `selectedcontent` stay as they are in the markup. The standard has steps of `select` and `option` that copy an option into it.
+- The encoding is not guessed.
+
+## What it does not do
+
+- **Telling of mistakes in the markup.** The standard names them; hatch does not report any, so it is no checker.
+- **Making HTML safe,** as said above.
+- **Running scripts,** loading anything, or any behaviour of elements.
+- **XML and XHTML,** other encodings than UTF-8, writing with less than all quotes and tags, or indented.
+
+## Licence
+
+Apache-2.0. The rules and tables are the HTML Standard's: `NOTICE` has its terms. The test files in `conformance/` have terms of their own, which are there, and are no part of the can.

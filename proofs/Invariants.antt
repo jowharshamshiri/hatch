@@ -1,0 +1,21 @@
+-- Copyright 2026 The hatch contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Loop invariants and measures of hatch, one module per source file.
+
+pub mod Chars
+pub mod Input
+pub mod Machine
+pub mod Modes
+pub mod Parser
+pub mod Sizes
+pub mod Tree
+pub mod Write
+pub from Chars use *
+pub from Input use *
+pub from Machine use *
+pub from Modes use *
+pub from Parser use *
+pub from Sizes use *
+pub from Tree use *
+pub from Write use *

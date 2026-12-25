@@ -1,0 +1,325 @@
+// Copyright 2026 The hatch contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The input stream (HTML Standard, "The input byte stream", "Preprocessing the input stream").
+//!
+//! Bytes arrive in pieces. The Encoding Standard's UTF-8 decoder turns them into code points: it keeps a sequence that is cut
+//! between two pieces, makes each wrong one U+FFFD, and drops a BOM that the stream begins with. Newlines are normalized as
+//! they arrive: CR LF becomes LF, and so does any other CR; a CR at the end of a piece is LF at once, and a LF that then
+//! begins the next piece is dropped.
+//!
+//! A program that is at a script may insert text there: each script that the parser is at has a mark, and the parser reads no
+//! further than the last of them.
+
+use std::vec::Vec;
+
+/// How much that was read is kept before it is let go.
+const KEPT: usize = 4096;
+
+#[derive(Drop)]
+pub(crate) struct Input {
+    /// The code points that the stream holds, some of them read already.
+    chars: Vec<u32>,
+    /// The index of the next input character.
+    pos: usize,
+    /// No more characters will be appended.
+    closed: bool,
+    /// The UTF-8 decoder's state.
+    code_point: u32,
+    bytes_seen: u32,
+    bytes_needed: u32,
+    lower: u8,
+    upper: u8,
+    /// Something was appended, so that a BOM is no longer one.
+    started: bool,
+    /// The last code point appended was a CR turned into LF.
+    after_cr: bool,
+    /// Where the scripts are that the parser is at, innermost last, as indices into `chars`.
+    marks: Vec<usize>,
+    /// The line and the column, from 1, of the next character. Columns count UTF-16 units.
+    line: u32,
+    column: u32,
+}
+
+/// What the next input character is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Next {
+    Char(u32),
+    /// The end of the stream.
+    Eof,
+    /// Not yet known: more may come.
+    Wait,
+}
+
+impl Input {
+    pub(crate) fn new() -> Input {
+        Input {
+            chars: Vec::new(),
+            pos: 0,
+            closed: false,
+            code_point: 0,
+            bytes_seen: 0,
+            bytes_needed: 0,
+            lower: 0x80,
+            upper: 0xBF,
+            started: false,
+            after_cr: false,
+            marks: Vec::new(),
+            line: 1,
+            column: 1,
+        }
+    }
+
+    /// Appends one code point, with newlines normalized.
+    fn push(&mut self, c: u32) {
+        self.started = true;
+        if c == 0x0D {
+            self.chars.push(0x0A);
+            self.after_cr = true;
+            return;
+        }
+        if c == 0x0A && self.after_cr {
+            self.after_cr = false;
+            return;
+        }
+        self.after_cr = false;
+        self.chars.push(c);
+    }
+
+    /// Appends one code point that the decoder made: a BOM that the stream begins with is dropped.
+    fn push_decoded(&mut self, c: u32) {
+        if !self.started && c == 0xFEFF {
+            self.started = true;
+            return;
+        }
+        self.push(c);
+    }
+
+    /// The Encoding Standard's UTF-8 decoder, given one byte.
+    fn decode(&mut self, byte: u8) {
+        if self.bytes_needed == 0 {
+            self.decode_lead(byte);
+            return;
+        }
+        if byte < self.lower || byte > self.upper {
+            self.code_point = 0;
+            self.bytes_needed = 0;
+            self.bytes_seen = 0;
+            self.lower = 0x80;
+            self.upper = 0xBF;
+            self.push_decoded(0xFFFD);
+            // The byte is processed again, as the decoder's "restore byte" says.
+            self.decode_lead(byte);
+            return;
+        }
+        self.lower = 0x80;
+        self.upper = 0xBF;
+        if self.code_point < 0x200000 {
+            self.code_point = (self.code_point << 6) | ((byte & 0x3F) as u32);
+        }
+        // Never more bytes seen than the sequence needs: one fewer before this one.
+        if self.bytes_seen < self.bytes_needed {
+            self.bytes_seen += 1;
+        }
+        if self.bytes_seen != self.bytes_needed {
+            return;
+        }
+        let c = self.code_point;
+        self.code_point = 0;
+        self.bytes_needed = 0;
+        self.bytes_seen = 0;
+        self.push_decoded(c);
+    }
+
+    /// The decoder with no sequence pending, given a byte that ended a sequence early.
+    fn decode_lead(&mut self, byte: u8) {
+        if byte <= 0x7F {
+            self.push_decoded(byte as u32);
+        } else if byte >= 0xC2 && byte <= 0xDF {
+            self.bytes_needed = 1;
+            self.code_point = (byte & 0x1F) as u32;
+        } else if byte >= 0xE0 && byte <= 0xEF {
+            if byte == 0xE0 {
+                self.lower = 0xA0;
+            }
+            if byte == 0xED {
+                self.upper = 0x9F;
+            }
+            self.bytes_needed = 2;
+            self.code_point = (byte & 0x0F) as u32;
+        } else if byte >= 0xF0 && byte <= 0xF4 {
+            if byte == 0xF0 {
+                self.lower = 0x90;
+            }
+            if byte == 0xF4 {
+                self.upper = 0x8F;
+            }
+            self.bytes_needed = 3;
+            self.code_point = (byte & 0x07) as u32;
+        } else {
+            self.push_decoded(0xFFFD);
+        }
+    }
+
+    /// Lets go of what was read, once that is more than what is still to be read.
+    fn let_go(&mut self) {
+        let read = self.pos;
+        if read < KEPT || read > self.chars.len() || read < self.chars.len() - read {
+            return;
+        }
+        let rest: Vec<u32> = self.chars.drain(read..).collect();
+        self.chars = rest;
+        self.pos = 0;
+        let mut marks: Vec<usize> = Vec::new();
+        for &mark in &self.marks {
+            marks.push(mark.saturating_sub(read));
+        }
+        self.marks = marks;
+    }
+
+    /// Appends bytes of UTF-8.
+    pub(crate) fn feed(&mut self, bytes: &[u8]) {
+        self.let_go();
+        for &b in bytes {
+            self.decode(b);
+        }
+    }
+
+    /// Makes U+FFFD of a sequence that nothing more belongs to.
+    fn end_sequence(&mut self) {
+        if self.bytes_needed != 0 {
+            self.bytes_needed = 0;
+            self.bytes_seen = 0;
+            self.code_point = 0;
+            self.lower = 0x80;
+            self.upper = 0xBF;
+            self.push_decoded(0xFFFD);
+        }
+    }
+
+    /// The end of the stream.
+    pub(crate) fn close(&mut self) {
+        self.end_sequence();
+        self.closed = true;
+    }
+
+    /// Appends code points.
+    pub(crate) fn feed_chars(&mut self, chars: &[u32]) {
+        self.let_go();
+        self.end_sequence();
+        for &c in chars {
+            self.push(c);
+        }
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closed
+    }
+
+    /// The character `ahead` positions after the next one.
+    pub(crate) fn peek_at(&self, ahead: usize) -> Next {
+        let at = self.pos.saturating_add(ahead);
+        if let Some(&mark) = self.marks.last() {
+            if at >= mark {
+                return Next::Wait;
+            }
+        }
+        if at < self.chars.len() {
+            Next::Char(self.chars[at])
+        } else if self.closed {
+            Next::Eof
+        } else {
+            Next::Wait
+        }
+    }
+
+    /// The next input character.
+    pub(crate) fn peek(&self) -> Next {
+        self.peek_at(0)
+    }
+
+    /// Consumes `count` characters, which `peek_at` has shown are there.
+    pub(crate) fn advance(&mut self, count: usize) {
+        let to = self.pos.saturating_add(count);
+        if let Some(passed) = self.chars.get(self.pos..to) {
+            for &c in passed {
+                if c == 0x0A {
+                    self.line = self.line.saturating_add(1);
+                    self.column = 1;
+                } else {
+                    self.column = self.column.saturating_add(if c > 0xFFFF { 2 } else { 1 });
+                }
+            }
+        }
+        self.pos = if to > self.chars.len() { self.chars.len() } else { to };
+    }
+
+    /// The line and the column of the next input character, from 1. What was inserted counts as if it were in the document.
+    pub(crate) fn position(&self) -> (u32, u32) {
+        (self.line, self.column)
+    }
+
+    /// How many characters can be read now.
+    pub(crate) fn available(&self) -> usize {
+        let mut end = self.chars.len();
+        if let Some(&mark) = self.marks.last() {
+            if mark < end {
+                end = mark;
+            }
+        }
+        end.saturating_sub(self.pos)
+    }
+
+    /// A bound on the tokenizer's steps, and so on its tokens, until what can be read runs out: eight for each character, and for
+    /// two more. No state takes more than a few steps without consuming a character.
+    pub(crate) fn steps_bound(&self) -> usize {
+        let n = self.available().saturating_add(2);
+        if n > usize::MAX / 8 { usize::MAX } else { n * 8 }
+    }
+
+    /// The parser is at a script, before the next input character.
+    pub(crate) fn mark(&mut self) {
+        self.marks.push(self.pos);
+    }
+
+    /// The parser goes on from the script that it came to last. False if it is at none.
+    pub(crate) fn unmark(&mut self) -> bool {
+        self.marks.pop().is_some()
+    }
+
+    pub(crate) fn is_marked(&self) -> bool {
+        self.marks.len() > 0
+    }
+
+    /// Inserts code points where the parser's script is, before the rest and after what was inserted there already. False if the
+    /// parser is at no script.
+    pub(crate) fn insert(&mut self, chars: &[u32]) -> bool {
+        let Some(&at) = self.marks.last() else { return false };
+        if at > self.chars.len() {
+            return false;
+        }
+        let rest: Vec<u32> = self.chars.drain(at..).collect();
+        let mut after_cr = false;
+        for &c in chars {
+            if c == 0x0D {
+                self.chars.push(0x0A);
+                after_cr = true;
+            } else {
+                if !(c == 0x0A && after_cr) {
+                    self.chars.push(c);
+                }
+                after_cr = false;
+            }
+        }
+        let end = self.chars.len();
+        self.chars.extend_from_slice(&rest);
+        // The scripts outside this one go on after what it inserted.
+        let inserted = end.saturating_sub(at);
+        let mut marks: Vec<usize> = Vec::new();
+        for &mark in &self.marks {
+            marks.push(mark.saturating_add(inserted));
+        }
+        self.marks = marks;
+        true
+    }
+}
