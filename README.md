@@ -164,7 +164,11 @@ trees that are read back differently. From `<form><math><mtext></form><form><mgl
 again, that has an `img` element: a form within a form is dropped, so that `style` is MathML's, whose text is markup.
 
 **The list is what is known, and may not be all.** A program that has to be sure does not write the tree that it has looked at. It reads the text that it will pass on, looks at that tree,
-and passes on the text itself, as it was read; and whoever reads that has to read it in the same context, with scripting on or off as it was then.
+and passes on the text itself, as it was read. Whoever reads that has to read it in the same context, with scripting on or off as it was then, and by the rules that hatch follows:
+
+- A browser that reads a whole document makes a shadow tree of a `template` with `shadowrootmode`, whose contents are then shown and whose scripts run. Here it is a plain template. **Look at what is
+  in templates as at anything else.**
+- Older browsers know neither `<template for>` nor processing instructions: they read a template there, and comments.
 
 | In the tree | Read back |
 |---|---|
@@ -172,6 +176,7 @@ and passes on the text itself, as it was read; and whoever reads that has to rea
 | A comment with `-->` or `--!>` in it, or one that begins with `>` or `->` | It ends there |
 | A processing instruction with `>` in it | It ends there |
 | A text in `script`, `style`, `xmp`, `iframe`, `noembed`, `noframes` or `noscript` with that element's end tag in it | The element ends there |
+| The other way: a text in `script` with `<!--` and after it `<script`, and after that neither `</script` nor `-->`. **The parser itself makes one** of `<script><!--<script>x`, if the input ends there | The element does not end at its end tag. What follows is text in it, other whole scripts too, up to a `</script>` that has no `<script` of its own or comes after a `-->` |
 | A name of an element or attribute with white space, `/`, `>` or `=` in it, an empty one, or one of an element that does not begin with an ASCII letter | Other names, or text |
 | **What changes** | |
 | A carriage return, in a text or a value. **The parser itself makes one of `&#13;`** | A line feed |

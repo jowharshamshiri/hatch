@@ -945,6 +945,28 @@ fn texts_that_are_not_read_back() {
     let text = dom.create_text(d, u("</style><b>")).ok().unwrap();
     let style = element(&mut dom, d, "style", &[text]);
     assert!(read_back(&mut dom, style) == "<style\n<b\n");
+    // The other way: the end tag of a script ends only the `<script` in its comment, and what follows is taken in. Another script does not
+    // end that, since its start tag is one more `<script` there.
+    let text = dom.create_text(d, u("<!--<script>x")).ok().unwrap();
+    let script = element(&mut dom, d, "script", &[text]);
+    let after = [script, element(&mut dom, d, "b", &[]), element(&mut dom, d, "script", &[]), element(&mut dom, d, "i", &[])];
+    let node = element(&mut dom, d, "p", &after);
+    assert!(read_back(&mut dom, node) == "<p\n <script\n  \"<!--<script>x</script><b></b><script></script><i></i></p>\n");
+    // An end tag alone does, and so does any after the end of the comment.
+    assert!(again(b"<script><!--<script>x</script><b></b></script><i>") == "<html><head><script><!--<script>x</script><b></b></script></head><body><i></i></body></html>");
+    assert!(again(b"<script><!--<script>x</script><script>--></script><i>") == "<html><head><script><!--<script>x</script><script>--></script></head><body><i></i></body></html>");
+    // A text that ends the comment or its `<script` itself is read back as it was.
+    for data in ["<!--<script>-->x", "<!--<script></script>x", "<!--x"] {
+        let text = dom.create_text(d, u(data)).ok().unwrap();
+        let script = element(&mut dom, d, "script", &[text]);
+        let mut wanted = String::from("<script\n \"");
+        wanted.push_str(data);
+        wanted.push('\n');
+        assert!(read_back(&mut dom, script) == wanted);
+    }
+    // The parser itself makes such a script.
+    assert!(again(b"<script><!--<script>x") == "<html><head><script><!--<script>x</script></head><body></body></html>");
+    assert!(again(again(b"<script><!--<script>x").as_bytes()) == "<html><head><script><!--<script>x</script></head><body></body></html></script></head><body></body></html>");
     // A line break at the start.
     for local in ["pre", "listing", "textarea"] {
         let text = dom.create_text(d, u("\nx")).ok().unwrap();
