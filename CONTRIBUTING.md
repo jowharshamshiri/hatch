@@ -9,6 +9,8 @@
 | `limits/` | A crate that proves that it only allocates, and calls every public function of hatch |
 | `tools/` | `bazel.sh`, which builds those two from this repository, and `mutants.sh`, which breaks the can in many places and checks that the test named for each fails |
 
+`rack lock` also fetches the cans that hatch needs, which `tools/bazel.sh` takes from `rack.lock`: run it first.
+
 You need rack, the project tool of RattleRack, and its toolchain 0.3.58. Before a change is done:
 
 ```sh
