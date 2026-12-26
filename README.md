@@ -30,6 +30,8 @@ fn tidy_part(html: &[u8]) -> Result<String, HtmlError> {
 // tidy_part(b"<p>One<p>Two & <b>more")? is "<p>One</p><p>Two &amp; <b>more</b></p>"
 ```
 
+The tree is nest's, so your program needs both: `rack add hatch nest`.
+
 - **hatch is no sanitizer.** It keeps scripts and all else that is dangerous. What it writes [may be read back as another tree](#what-is-not-read-back), in which text has become
   markup. A program that takes out what it does not trust has to know that part.
 - **Any input gives a tree,** as in a browser, or an error that names a [limit](#limits). Mistakes in the markup are put right in silence.
