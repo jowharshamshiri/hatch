@@ -3,12 +3,12 @@
 
 module(name = "can.hatch")
 
-bazel_dep(name = "rattle", version = "0.3.58")
+bazel_dep(name = "rattle", version = "0.27.376")
 local_path_override(
     module_name = "rattle",
     path = ".rack/toolchain/rattle",
 )
 
-bazel_dep(name = "can.ampersnake", version = "0.2.68", repo_name = "ampersnake")
-bazel_dep(name = "can.nest", version = "0.2.60", repo_name = "nest")
-# rack-generated sha256:10013cf99b11dc2096e7555d9f6cd52657333813c65a864849362d3d6780ab54
+bazel_dep(name = "can.ampersnake", version = "0.3.71", repo_name = "ampersnake")
+bazel_dep(name = "can.nest", version = "0.4.104", repo_name = "nest")
+# rack-generated sha256:2dd87207d0c0cb403f6c9da299afc2897ad308af1da21fe3a16dbadfe5b4fc26

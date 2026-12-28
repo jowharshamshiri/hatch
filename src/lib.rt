@@ -13,7 +13,7 @@
 //! Every function ends, does not panic, stays in bounds and does nothing beside its result but allocate, whatever it is given. That
 //! the tree is the HTML Standard's is tested, not proved. It is no sanitizer: what is written may be read back as another tree.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![total]
 
 mod chars;

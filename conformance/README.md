@@ -1,7 +1,7 @@
 # Conformance
 
 `run.sh` runs hatch on the cases below, each whole and in the smallest pieces, and fails if one gives another result. It needs an installed Rattle toolchain
-0.3.58.
+0.27.376.
 
 | Files | Cases run | From |
 |---|---|---|

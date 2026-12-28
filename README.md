@@ -266,7 +266,7 @@ use a `Parser`.
 
 ## What is proved
 
-`rack build` checks these claims, with Rattle toolchain 0.3.58.
+`rack build` checks these claims, with Rattle toolchain 0.27.376.
 
 - **Total:** every function but the `Display` of errors ends, does not panic and stays in bounds, whatever it is given, and does nothing beside its result but allocate. Allocation can still fail
   when memory runs out.
