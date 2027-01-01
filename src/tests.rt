@@ -8,7 +8,7 @@ use crate::tokenizer::{Text, Token, Tokenizer};
 use crate::{HtmlError, MAX_ATTRIBUTES, MAX_OPEN, Options, Parser, Progress, Shown, encoding_of_content, parse, parse_fragment, write, write_children,
     write_children_utf16, write_shown, write_utf16};
 use nest::name::{self, DomString, Namespace};
-use nest::node::{Attribute, Dom, Kind, MAX_DEPTH, Mode, NodeId, ScriptState};
+use nest::node::{Attribute, Dom, Kind, MAX_DEPTH, Mode, NodeId, ScriptState, ShadowInit};
 use std::string::String;
 use std::vec::Vec;
 
@@ -1287,6 +1287,37 @@ fn the_program_makes_the_elements_that_may_be_custom() {
         assert!(dom.node(own).ok().unwrap().parent.is_some());
     }
     assert!(parser.wanted().is_none());
+}
+
+/// The program may have put the place of the element into the element itself meanwhile: among its children, into its shadow tree or into a template's contents.
+#[test]
+#[partial]
+fn an_element_that_has_its_own_place_within_it_is_left_out() {
+    for (within, markup) in [(0, b"<body><p id=a>b<x-a>c<i>d</i></x-a>e<p>f".as_slice()), (1, b"<body><p id=a>b<x-a>c<i>d</i></x-a>e<p>f"), (2, b"<body><p id=a>b<template is=x-t>c<i>d</i></template>e<p>f")] {
+        for takes_body in [false, true] {
+            let mut dom = Dom::new();
+            let document = dom.create_document(true, b"text/html").ok().unwrap();
+            let mut parser = Parser::new(document, Options::new().ask_for_custom(true));
+            parser.feed(markup).ok().unwrap();
+            parser.end();
+            assert!(parser.run(&mut dom) == Ok(Progress::Custom));
+            let own = dom.create_element(document, Namespace::Html, None, parser.wanted().unwrap().local.clone()).ok().unwrap();
+            let taken = dom.elements_by_tag_name(document, &name::ascii(if takes_body { b"body".as_slice() } else { b"p" })).ok().unwrap().first().copied().unwrap();
+            let into = if within == 2 {
+                dom.element(own).ok().unwrap().template_contents.unwrap()
+            } else if within == 1 {
+                dom.attach_shadow(own, ShadowInit { is_open: true, delegates_focus: false, manual_slots: false, clonable: false, serializable: false }).ok().unwrap()
+            } else {
+                own
+            };
+            dom.append_child(taken, into).ok().unwrap();
+            assert!(parser.give(&dom, own, true) == Ok(()));
+            // The parse goes on, and what comes after the element's end goes where it would.
+            assert!(parser.run(&mut dom) == Ok(Progress::Done));
+            assert!(dom.node(own).ok().unwrap().parent.is_none() && parser.left_out().contains(&own) && dom.parent(taken) == Ok(Some(into)));
+            assert!(dom.is_connected(own) == Ok(false));
+        }
+    }
 }
 
 #[test]

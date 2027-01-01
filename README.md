@@ -86,7 +86,7 @@ impl Parser {
 }
 
 pub enum Progress { Token, NeedInput, Script(NodeId), Custom, Paused, Done }
-pub struct Wanted { pub document: NodeId, pub local: DomString, pub is: Option<DomString> }
+pub struct Wanted { pub document: NodeId, pub local: DomString, pub is: Option<DomString>, pub attributes: Vec<Attribute> }
 pub enum HtmlError { TooManyNodes, TooDeep, TooManyAttributes, TooMuchCopying, TooMuchPatching, InvalidContext, InvalidNode, Ended, NotAtScript, NotDone, Tree(Exception) }
 
 pub const MAX_ATTRIBUTES: usize = 1024;
@@ -141,7 +141,7 @@ fn read(dom: &mut Dom, pieces: &[&[u8]]) -> Result<NodeId, HtmlError> {
 | `Script(element)` | The end of a `script`, which is in the tree. Do what is to be done, then call `script_done` |
 | `insert` | At a script: text to be read before the rest, as `document.write` gives it. Until `script_done`, `run` and `step` read that and no further, and then give `NeedInput` |
 | `begin_script` | Makes the place where the parser is one for `insert`, for a script that the program had put off |
-| `wanted`, `give` | After `Custom`: the element that the parser is about to make, by its document, name, `is` value and attributes, and the one that your program made in its place. That one has the name and no parent, and with `has_attributes` off no attributes; else the error is `InvalidNode`. The parser puts it into the tree, and sets its attributes before if you did not. Without `give` the next `run` makes a plain one, as it does for a constructor that failed |
+| `wanted`, `give` | After `Custom`: the element that the parser is about to make, by its document, name, `is` value and attributes, and the one that your program made in its place. That one has the name and no parent, and with `has_attributes` off no attributes; else the error is `InvalidNode`. The parser puts it into the tree, and sets its attributes before if you did not. One that has its own place within it by then, among its children, in its shadow tree or in its contents, stays out of the tree, and the parse goes on. Without `give` the next `run` makes a plain one, as it does for a constructor that failed |
 | `open`, `position` | The open elements, outermost first; the line and the column, from 1, of what is read next. A column counts UTF-16 units |
 | `declared_encoding` | The label in the first `meta` that has one that is not empty. **hatch reads UTF-8 only:** convert other bytes and begin again |
 | `left_out` | Nodes that the parser made and found no place for, or took out of the tree, as `<template for>` does. A script may hold them, so they are the program's to release. Until then they count towards the store's limit, and keep `release_tree` from releasing the document. A number may be there twice, and the program may have given a node a place since. `parse` and `parse_fragment` release them |
@@ -291,7 +291,7 @@ use a `Parser`.
 - That pieces give what the whole gives: those tokens and trees are also read a character or a byte at a time, and one hard document is cut at each byte.
 - That the parser comes to the end. It counts its steps, and would give `Tree(Exception::Corrupt)` if they ran out.
 
-`tools/mutants.sh` breaks hatch in 125 places, one at a time, and a test or a case fails for each.
+`tools/mutants.sh` breaks hatch in 127 places, one at a time, and a test or a case fails for each.
 
 Rattle is experimental research software: a proof is checked by that toolchain, under the assumptions that the toolchain's proof report
 states. A program built with proofs off has only the tests.

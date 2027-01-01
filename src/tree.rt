@@ -1183,8 +1183,10 @@ impl TreeBuilder {
 
     /// Whether `element`, which has no parent, can go to `location`.
     fn can_take(&self, dom: &Dom, element: NodeId, location: Location) -> Result<bool, HtmlError> {
-        // Only what has children can be above another node.
-        if dom.node(element)?.children.len() > 0 && dom.is_host_including_inclusive_ancestor(element, location.parent)? {
+        // Only what has children, a shadow root or a template's contents can be above another node.
+        let node = dom.node(element)?;
+        let may_be_above = node.children.len() > 0 || node.element().map_or(false, |element| element.shadow_root.is_some() || element.template_contents.is_some());
+        if may_be_above && dom.is_host_including_inclusive_ancestor(element, location.parent)? {
             return Ok(false);
         }
         if dom.node(location.parent)?.is_document() && dom.document_element(location.parent)?.is_some() {

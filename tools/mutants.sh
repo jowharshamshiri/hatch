@@ -234,6 +234,8 @@ mutant shadow-declarative a_declared_root_knows_that_it_is_and_leaves_its_templa
 mutant custom-foreign the_program_makes_the_elements_that_may_be_custom tree.rt 'let may_be_custom = is_html && (' 'let may_be_custom = ('
 mutant custom-copy the_program_makes_the_elements_that_may_be_custom tree.rt 'if may_be_custom && self.asks && !self.is_copying &&' 'if may_be_custom && self.asks &&'
 mutant custom-given the_program_makes_the_elements_that_may_be_custom tree.rt 'if may_be_custom && !self.is_copying { self.given.take() } else { None }' 'if false { self.given.take() } else { None }'
+mutant custom-above an_element_that_has_its_own_place_within_it_is_left_out tree.rt 'element.shadow_root.is_some() || element.template_contents.is_some()' 'element.template_contents.is_some()'
+mutant custom-above-template an_element_that_has_its_own_place_within_it_is_left_out tree.rt 'element.shadow_root.is_some() || element.template_contents.is_some()' 'element.shadow_root.is_some()'
 mutant custom-attributes the_program_makes_the_elements_that_may_be_custom tree.rt '        if !has_attributes {' '        if true {'
 mutant custom-any the_program_makes_the_elements_that_may_be_custom parser.rt 'made.namespace.is_html() && made.local == wanted.local' 'made.namespace.is_html()'
 mutant is-value an_is_value_is_kept_and_written tree.rt 'dom.set_is(plain, is)?;' ''
