@@ -153,9 +153,10 @@ impl Parser {
         self.tree.wanted.as_ref()
     }
 
-    /// Gives the parser the element that it wants: an HTML element of `wanted`'s document that is in no tree, such as a constructor made. The parser puts it into
-    /// its place. Without `has_attributes` the element has none, and the parser gives it those of its tag before; with it the program has given it
-    /// `Wanted::attributes`, and what became of them since is as it is to be. `InvalidNode` for another element, or if none is wanted.
+    /// Gives the parser the element that it wants, such as a constructor made: an HTML element of the name that `wanted` says. The parser puts it into its place.
+    /// Without `has_attributes` the element is of `wanted`'s document, in no tree and has no attributes, and the parser gives it those of its tag before. With it the program
+    /// has given it `Wanted::attributes`, and what became of them and of it since is as it is to be: one that has a parent by then stays there. `InvalidNode` for
+    /// another element, or if none is wanted.
     pub fn give(&mut self, dom: &Dom, element: NodeId, has_attributes: bool) -> Result<(), HtmlError> {
         let Some(wanted) = &self.tree.wanted else { return Err(HtmlError::InvalidNode) };
         let Ok(node) = dom.node(element) else { return Err(HtmlError::InvalidNode) };
@@ -163,7 +164,7 @@ impl Parser {
             Some(made) => made.namespace.is_html() && made.local == wanted.local && (has_attributes || made.attributes.len() == 0),
             None => false,
         };
-        if !is_fit || node.parent.is_some() || node.document != wanted.document {
+        if !is_fit || (!has_attributes && (node.parent.is_some() || node.document != wanted.document)) {
             return Err(HtmlError::InvalidNode);
         }
         self.tree.given = Some((element, has_attributes));

@@ -241,6 +241,9 @@ mutant custom-any the_program_makes_the_elements_that_may_be_custom parser.rt 'm
 mutant is-value an_is_value_is_kept_and_written tree.rt 'dom.set_is(plain, is)?;' ''
 mutant write-is an_is_value_is_kept_and_written write.rt 'if dom.attribute_index_by_name(current, &name::ascii(b"is"))?.is_none() {' 'if true {'
 mutant write-shown a_template_declares_the_shadow_root_of_the_element_around_it write.rt '(data.init.manual_slots, b" shadowrootslotassignment' '(false, b" shadowrootslotassignment'
+mutant give-parent an_element_that_has_a_parent_already_stays_there parser.rt '(!has_attributes && (node.parent.is_some() || node.document != wanted.document))' 'node.parent.is_some() || node.document != wanted.document'
+mutant give-parent-bare an_element_that_has_a_parent_already_stays_there parser.rt '(!has_attributes && (node.parent.is_some() || node.document != wanted.document))' 'false'
+mutant insert-elsewhere an_element_that_has_a_parent_already_stays_there tree.rt '        if dom.node(element)?.parent.is_some() {' '        if false {'
 
 status=0
 (cd "$work" && "$root/tools/bazel.sh" test --keep_going --build_tests_only=false --jobs="${JOBS:-4}" --test_output=errors //...) > "$work/build.log" 2>&1 || status=$?

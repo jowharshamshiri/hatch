@@ -1289,6 +1289,46 @@ fn the_program_makes_the_elements_that_may_be_custom() {
     assert!(parser.wanted().is_none());
 }
 
+/// An element whose definition disables shadow roots gets the template, as one does whose name allows none.
+#[test]
+#[partial]
+fn an_element_that_refuses_a_shadow_root_gets_the_template() {
+    let mut dom = Dom::new();
+    let document = dom.create_document(true, b"text/html").ok().unwrap();
+    let mut parser = Parser::new(document, Options::new().shadow_roots(true).ask_for_custom(true));
+    parser.feed(b"<x-a><template shadowrootmode=open>b</template>c").ok().unwrap();
+    parser.end();
+    assert!(parser.run(&mut dom) == Ok(Progress::Custom));
+    let own = dom.create_element(document, Namespace::Html, None, name::ascii(b"x-a")).ok().unwrap();
+    dom.refuse_shadow(own).ok().unwrap();
+    assert!(parser.give(&dom, own, false) == Ok(()) && parser.run(&mut dom) == Ok(Progress::Done));
+    assert!(dom.shadow_root(own) == Ok(None) && whole(&dom, document).as_str() == "<x-a><template shadowrootmode=\"open\">b</template>c</x-a>");
+}
+
+/// What gives an element its attributes may put it elsewhere: it stays there, and what follows in the markup goes into it.
+#[test]
+#[partial]
+fn an_element_that_has_a_parent_already_stays_there() {
+    for is_elsewhere in [false, true] {
+        let mut dom = Dom::new();
+        let document = dom.create_document(true, b"text/html").ok().unwrap();
+        let other = dom.create_document(true, b"text/html").ok().unwrap();
+        let mut parser = Parser::new(document, Options::new().ask_for_custom(true));
+        parser.feed(b"<p id=a>b<x-a k=v>c<i>d</i></x-a>e").ok().unwrap();
+        parser.end();
+        let place = dom.create_element(if is_elsewhere { other } else { document }, Namespace::Html, None, name::ascii(b"div")).ok().unwrap();
+        assert!(parser.run(&mut dom) == Ok(Progress::Custom));
+        let wanted = parser.wanted().unwrap().clone();
+        let own = dom.create_element(document, Namespace::Html, None, wanted.local.clone()).ok().unwrap();
+        dom.append_child(own, place).ok().unwrap();
+        // One that has no attributes yet has no business to be in a tree.
+        assert!(parser.give(&dom, own, false) == Err(HtmlError::InvalidNode));
+        dom.append_attributes(own, wanted.attributes).ok().unwrap();
+        assert!(parser.give(&dom, own, true) == Ok(()) && parser.run(&mut dom) == Ok(Progress::Done));
+        assert!(whole(&dom, document).as_str() == "<p id=\"a\">be</p>" && write_children(&dom, place).ok().unwrap().as_str() == "<x-a k=\"v\">c<i>d</i></x-a>");
+    }
+}
+
 /// The program may have put the place of the element into the element itself meanwhile: among its children, into its shadow tree or into a template's contents.
 #[test]
 #[partial]

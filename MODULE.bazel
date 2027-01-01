@@ -10,5 +10,5 @@ local_path_override(
 )
 
 bazel_dep(name = "can.ampersnake", version = "0.3.71", repo_name = "ampersnake")
-bazel_dep(name = "can.nest", version = "0.11.171", repo_name = "nest")
-# rack-generated sha256:75e1082b8acb4db4cad2fe530b28b564f0c0fe14953ec9dbabb4749049481bab
+bazel_dep(name = "can.nest", version = "0.12.182", repo_name = "nest")
+# rack-generated sha256:82286bf7b74d3724d129c1671af06db11e5be137bd1418ba8ab23f0d38d402e6
