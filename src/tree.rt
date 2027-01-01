@@ -5,8 +5,8 @@
 //! construction": creating and inserting nodes, the stack of open elements, the list of active formatting
 //! elements, the adoption agency algorithm). The insertion modes themselves are in modes.rt.
 //!
-//! There is no sanitizer configuration and there are no shadow roots: a template with `shadowrootmode` is a plain template, and the
-//! insertion target redirection map holds only the fragment parser's root.
+//! There is no sanitizer configuration, and the insertion target redirection map holds only the fragment parser's root. The contents of a
+//! template that declares a shadow root go there as those of a `<template for>` go to their place, by its insertion target.
 //!
 //! The numbers of nodes grow with each that is made, so that a list to which nodes are added as they are made is in order.
 
@@ -167,7 +167,7 @@ pub(crate) struct TreeBuilder {
     /// The one that it is asked for, whether the token waits for the answer, and the answer.
     pub(crate) wanted: Option<Wanted>,
     pub(crate) is_asking: bool,
-    pub(crate) given: Option<NodeId>,
+    pub(crate) given: Option<(NodeId, bool)>,
     /// A formatting element is made once more, which is no time to stop.
     pub(crate) is_copying: bool,
 }
@@ -1092,22 +1092,24 @@ impl TreeBuilder {
         }
         let may_be_custom = is_html && (is.is_some() || name::is_valid_custom_element_name(&local));
         if may_be_custom && self.asks && !self.is_copying && self.wanted.is_none() {
-            self.wanted = Some(Wanted { document, local, is });
+            self.wanted = Some(Wanted { document, local, is, attributes });
             self.is_asking = true;
             return Err(HtmlError::Tree(Exception::InvalidState));
         }
-        let element = match if may_be_custom && !self.is_copying { self.given.take() } else { None } {
+        let (element, has_attributes) = match if may_be_custom && !self.is_copying { self.given.take() } else { None } {
             Some(given) => given,
             None => {
                 let plain = made(dom.create_element(document, namespace, None, local))?;
                 if is.is_some() {
                     dom.set_is(plain, is)?;
                 }
-                plain
+                (plain, false)
             }
         };
-        for a in attributes {
-            dom.append_attribute(element, a)?;
+        if !has_attributes {
+            for a in attributes {
+                dom.append_attribute(element, a)?;
+            }
         }
         if tag.had_duplicate {
             dom.set_duplicate_attribute(element)?;

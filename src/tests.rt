@@ -1197,10 +1197,7 @@ fn a_template_declares_the_shadow_root_of_the_element_around_it() {
         let mut dom = Dom::new();
         let document = read_with(&mut dom, Options::new().shadow_roots(true), html);
         let got = whole(&dom, document);
-        if got.as_str() != wanted {
-            eprintln!("{got}");
-            panic!("another tree")
-        }
+        assert!(got.as_str() == wanted);
     };
     declares(b"<body><div>a<template shadowrootmode=open><p>b<slot></slot></template>c</div>d",
         "<div><template shadowrootmode=\"open\"><p>b<slot></slot></p></template>ac</div>d");
@@ -1262,10 +1259,18 @@ fn the_program_makes_the_elements_that_may_be_custom() {
                 let wanted = parser.wanted().unwrap().clone();
                 // Nothing of it is in the tree yet, and another kind of element is not taken.
                 let other = dom.create_element(wanted.document, Namespace::Html, None, name::ascii(b"q")).ok().unwrap();
-                assert!(parser.give(&dom, other) == Err(HtmlError::InvalidNode));
+                assert!(parser.give(&dom, other, false) == Err(HtmlError::InvalidNode));
                 if name::is(&wanted.local, b"x-a") || name::is(&wanted.local, b"x-d") || name::is(&wanted.local, b"template") {
                     let own = dom.create_element(wanted.document, Namespace::Html, None, wanted.local.clone()).ok().unwrap();
-                    assert!(parser.give(&dom, own) == Ok(()));
+                    if name::is(&wanted.local, b"x-a") {
+                        // One that has attributes is only taken as having its own, and then has what it has.
+                        assert!(wanted.attributes.len() == 1 && dom.append_attributes(own, wanted.attributes.clone()).is_ok());
+                        dom.set_attribute(own, &name::ascii(b"own"), Vec::new()).ok().unwrap();
+                        dom.remove_attribute(own, &name::ascii(b"k")).ok().unwrap();
+                        assert!(parser.give(&dom, own, false) == Err(HtmlError::InvalidNode) && parser.give(&dom, own, true) == Ok(()));
+                    } else {
+                        assert!(parser.give(&dom, own, false) == Ok(()));
+                    }
                     mine.push(own);
                 }
                 seen.push((wanted.local, wanted.is, wanted.document == document));
@@ -1276,11 +1281,8 @@ fn the_program_makes_the_elements_that_may_be_custom() {
     let of = |local: &[u8], is: Option<&[u8]>, here: bool| (name::ascii(local), is.map(name::ascii), here);
     assert!(seen == [of(b"x-a", None, true), of(b"input", Some(b"x-i"), true), of(b"template", Some(b"x-t"), true), of(b"x-b", None, false), of(b"x-d", None, true), of(b"u", Some(b"x-u"), true)]);
     let got = whole(&dom, document);
-    let wanted = "<p>a<b><x-a k=\"v\">c</x-a><input is=\"x-i\"><template is=\"x-t\"><x-b></x-b></template><svg><x-c></x-c></svg><x-d></x-d><table></table><u is=\"x-u\">d</u></b></p><p><b><u is=\"x-u\">e</u></b></p>";
-    if got.as_str() != wanted {
-        eprintln!("{got}");
-        panic!("another tree")
-    }
+    let wanted = "<p>a<b><x-a own=\"\">c</x-a><input is=\"x-i\"><template is=\"x-t\"><x-b></x-b></template><svg><x-c></x-c></svg><x-d></x-d><table></table><u is=\"x-u\">d</u></b></p><p><b><u is=\"x-u\">e</u></b></p>";
+    assert!(got.as_str() == wanted);
     for &own in &mine {
         assert!(dom.node(own).ok().unwrap().parent.is_some());
     }

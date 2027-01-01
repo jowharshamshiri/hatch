@@ -218,7 +218,7 @@ fn write_list(dom: &Dom, nodes: &[NodeId], scripting: bool, shown: Shown<'_>) ->
                     (data.init.delegates_focus, b" shadowrootdelegatesfocus=\"\""), (data.init.serializable, b" shadowrootserializable=\"\""),
                     (data.init.manual_slots, b" shadowrootslotassignment=\"manual\""), (data.init.clonable, b" shadowrootclonable=\"\""),
                 ];
-                for (is_so, text) in said {
+                for &(is_so, text) in &said {
                     if is_so {
                         out.extend_from_slice(&name::ascii(text));
                     }

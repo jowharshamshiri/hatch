@@ -48,6 +48,8 @@ pub fn write(dom: &Dom, node: NodeId) -> Result<String, HtmlError>;
 pub fn write_children(dom: &Dom, node: NodeId) -> Result<String, HtmlError>;
 pub fn write_utf16(dom: &Dom, node: NodeId, scripting: bool) -> Result<DomString, HtmlError>;
 pub fn write_children_utf16(dom: &Dom, node: NodeId, scripting: bool) -> Result<DomString, HtmlError>;
+pub fn write_shown(dom: &Dom, node: NodeId, scripting: bool, shown: Shown<'_>) -> Result<DomString, HtmlError>;
+pub struct Shown<'a> { pub serializable: bool, pub roots: &'a [NodeId] }    // which shadow roots are written
 
 pub struct Options;
 impl Options {
@@ -56,6 +58,8 @@ impl Options {
     pub fn run_scripts(self, on: bool) -> Options;
     pub fn srcdoc(self, on: bool) -> Options;
     pub fn pause_in_scripts(self, on: bool) -> Options;
+    pub fn shadow_roots(self, on: bool) -> Options;
+    pub fn ask_for_custom(self, on: bool) -> Options;
 }
 
 pub struct Parser;
@@ -72,6 +76,8 @@ impl Parser {
     pub fn insert(&mut self, text: &[u16]) -> Result<(), HtmlError>;
     pub fn script_done(&mut self) -> Result<(), HtmlError>;
     pub fn begin_script(&mut self);
+    pub fn wanted(&self) -> Option<&Wanted>;
+    pub fn give(&mut self, dom: &Dom, element: NodeId, has_attributes: bool) -> Result<(), HtmlError>;
     pub fn open(&self) -> &[NodeId];
     pub fn position(&self) -> (u32, u32);
     pub fn declared_encoding(&self) -> Option<&str>;
@@ -79,7 +85,8 @@ impl Parser {
     pub fn into_fragment(self, dom: &mut Dom) -> Result<NodeId, HtmlError>;
 }
 
-pub enum Progress { Token, NeedInput, Script(NodeId), Paused, Done }
+pub enum Progress { Token, NeedInput, Script(NodeId), Custom, Paused, Done }
+pub struct Wanted { pub document: NodeId, pub local: DomString, pub is: Option<DomString> }
 pub enum HtmlError { TooManyNodes, TooDeep, TooManyAttributes, TooMuchCopying, TooMuchPatching, InvalidContext, InvalidNode, Ended, NotAtScript, NotDone, Tree(Exception) }
 
 pub const MAX_ATTRIBUTES: usize = 1024;
@@ -119,7 +126,7 @@ fn read(dom: &mut Dom, pieces: &[&[u8]]) -> Result<NodeId, HtmlError> {
             },
             Progress::Script(_) => parser.script_done()?,
             Progress::Done => return Ok(document),
-            Progress::Token | Progress::Paused => {}
+            Progress::Token | Progress::Custom | Progress::Paused => {}
         }
         dom.take_effects();
     }
@@ -134,6 +141,7 @@ fn read(dom: &mut Dom, pieces: &[&[u8]]) -> Result<NodeId, HtmlError> {
 | `Script(element)` | The end of a `script`, which is in the tree. Do what is to be done, then call `script_done` |
 | `insert` | At a script: text to be read before the rest, as `document.write` gives it. Until `script_done`, `run` and `step` read that and no further, and then give `NeedInput` |
 | `begin_script` | Makes the place where the parser is one for `insert`, for a script that the program had put off |
+| `wanted`, `give` | After `Custom`: the element that the parser is about to make, by its document, name, `is` value and attributes, and the one that your program made in its place. That one has the name and no parent, and with `has_attributes` off no attributes; else the error is `InvalidNode`. The parser puts it into the tree, and sets its attributes before if you did not. Without `give` the next `run` makes a plain one, as it does for a constructor that failed |
 | `open`, `position` | The open elements, outermost first; the line and the column, from 1, of what is read next. A column counts UTF-16 units |
 | `declared_encoding` | The label in the first `meta` that has one that is not empty. **hatch reads UTF-8 only:** convert other bytes and begin again |
 | `left_out` | Nodes that the parser made and found no place for, or took out of the tree, as `<template for>` does. A script may hold them, so they are the program's to release. Until then they count towards the store's limit, and keep `release_tree` from releasing the document. A number may be there twice, and the program may have given a node a place since. `parse` and `parse_fragment` release them |
@@ -146,12 +154,16 @@ After an error a `Parser` gives that error always, and the tree stays as far as 
 | `scripting` | The program runs scripts, so what is in `noscript` is text and no markup |
 | `run_scripts` | A fragment's scripts are not marked as started: they may run once they are in a document |
 | `srcdoc` | The document is that of an `iframe` with `srcdoc`, which needs no doctype to be out of quirks mode |
+| `shadow_roots` | A `template` with `shadowrootmode` gives the element around it a shadow root with what is in the template, and is itself in `left_out`. It stays a template if the element may have none or has one, and at the top of a fragment. Off, as for `innerHTML`, it is a plain template |
+| `ask_for_custom` | `Custom` tells that an HTML element is about to be made whose name may be a custom element's, or which has an `is` attribute, for a browser that has a constructor for it. Not in fragments, whose elements are made plain, nor for the copies that the parser makes of formatting elements |
 | `pause_in_scripts` | `Paused` tells that something was put into a `script` in the middle of a token, for a browser that has to run it then. Call `run` again to go on |
 
 ## Writing
 
 `write` gives the node and what is in it; `write_children` only what is in it. Of a document or a fragment both give the children. The forms with `_utf16` keep half of a surrogate pair,
 which `String` cannot have: it is U+FFFD there. With `scripting`, what is in `noscript` is written as it is.
+
+A shadow root is not written, unless `write_shown` is told to: it is then the first thing in its host, as the `template` that declares it. An element's `is` value is written as its `is` attribute if it has none.
 
 | Node | Written |
 |---|---|
@@ -168,8 +180,8 @@ again, that has an `img` element: a form within a form is dropped, so that `styl
 **The list is what is known, and may not be all.** A program that has to be sure does not write the tree that it has looked at. It reads the text that it will pass on, looks at that tree,
 and passes on the text itself, as it was read. Whoever reads that has to read it in the same context, with scripting on or off as it was then, and by the rules that hatch follows:
 
-- A browser that reads a whole document makes a shadow tree of a `template` with `shadowrootmode`, whose contents are then shown and whose scripts run. Here it is a plain template. **Look at what is
-  in templates as at anything else.**
+- A browser that reads a whole document makes a shadow tree of a `template` with `shadowrootmode`, whose contents are then shown and whose scripts run. Here it is a plain template, unless
+  `shadow_roots` is on. **Look at what is in templates as at anything else.**
 - Older browsers know neither `<template for>` nor processing instructions: they read a template there, and comments.
 
 | In the tree | Read back |
@@ -196,6 +208,7 @@ and passes on the text itself, as it was read. Whoever reads that has to read it
 | What is in `noscript`, if only one side has scripting on; what comes after `plaintext` | Text for markup, or markup for text; its text |
 | **What is not written** | |
 | Children of a void element such as `br`. Children of a `template` itself, beside its contents | Nothing |
+| Shadow roots, but for those that `write_shown` is told to write. Read back, these are shadow roots again with `shadow_roots` on, and templates without | Nothing |
 | **What markup has no place for** | |
 | Elements within each other that end each other: `p` in `p`, `a` in `a`, `li` in `li`, a heading in a heading, a form in a form, a button in a button, HTML in SVG, and others. **The parser itself makes some of these,** from tags in the wrong order | Beside each other, or fewer |
 | A text or an element in a table beside its rows and cells | Before the table |
@@ -210,7 +223,7 @@ and passes on the text itself, as it was read. Whoever reads that has to read it
 |---|---|
 | `TooManyNodes`, `TooDeep`, `TooManyAttributes`, `TooMuchCopying`, `TooMuchPatching` | A [limit](#limits) is reached |
 | `InvalidContext` | The context is no element and no template's contents; or `into_fragment` of a parser for a document |
-| `InvalidNode` | The number names no node; or, for a parser, no HTML document; or, for writing, an `Attr` |
+| `InvalidNode` | The number names no node; or, for a parser, no HTML document; or, for `give`, no element that is wanted; or, for writing, an `Attr` |
 | `Ended` | Input after `end` |
 | `NotAtScript` | `insert` or `script_done`, and the parser is at no script |
 | `NotDone` | `into_fragment` before the end |
@@ -278,7 +291,7 @@ use a `Parser`.
 - That pieces give what the whole gives: those tokens and trees are also read a character or a byte at a time, and one hard document is cut at each byte.
 - That the parser comes to the end. It counts its steps, and would give `Tree(Exception::Corrupt)` if they ran out.
 
-`tools/mutants.sh` breaks hatch in 112 places, one at a time, and a test or a case fails for each.
+`tools/mutants.sh` breaks hatch in 125 places, one at a time, and a test or a case fails for each.
 
 Rattle is experimental research software: a proof is checked by that toolchain, under the assumptions that the toolchain's proof report
 states. A program built with proofs off has only the tests.
@@ -290,7 +303,8 @@ fragments", and 13.4, "Parsing HTML fragments". SVG and MathML in HTML are read 
 instructions in HTML are new there and may still change. Where hatch differs:
 
 - The limits above.
-- A declarative shadow root is a plain template, since nest has no shadow trees.
+- A declarative shadow root is made only with the option `shadow_roots`.
+- There is no registry of custom elements: `shadowrootcustomelementregistry` is an attribute like any other, and each element that may be custom is asked about.
 - The contents of `selectedcontent` stay as they are in the markup. The standard has steps of `select` and `option` that copy an option into it.
 - The encoding is not guessed.
 

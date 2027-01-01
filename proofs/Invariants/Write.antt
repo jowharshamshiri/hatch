@@ -24,4 +24,5 @@ write-write_list = record {
   loop-work-measure = λ now. now.fuel;
   loop-a = λ now. ⊤;
   loop-l = λ now. ⊤;
+  loop-is_so = λ now. ⊤;
 }

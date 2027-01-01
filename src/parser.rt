@@ -10,7 +10,7 @@ use crate::input::Input;
 use crate::machine::{Machine, State, Tag, Token};
 use crate::tree::{Flow, Location, Mode, Tok, TreeBuilder, insert, is_html_encoding, made, tag_is};
 use nest::name::{self, DomString, Namespace};
-use nest::node::{Dom, Exception, Kind, NodeId, ScriptState};
+use nest::node::{Attribute, Dom, Exception, Kind, NodeId, ScriptState};
 use std::string::String;
 use std::vec::Vec;
 
@@ -84,13 +84,15 @@ pub enum Progress {
 }
 
 /// An element that may be a custom one, which the parser is about to make.
-#[derive(Clone, Debug, PartialEq, Eq, Drop)]
+#[derive(Clone, Drop)]
 pub struct Wanted {
     /// The document that it is for, which may be that of a template's contents.
     pub document: NodeId,
     pub local: DomString,
     /// The value of its `is` attribute.
     pub is: Option<DomString>,
+    /// Those of its tag, as it is to have them.
+    pub attributes: Vec<Attribute>,
 }
 
 /// What a parser for a fragment has beside.
@@ -151,19 +153,20 @@ impl Parser {
         self.tree.wanted.as_ref()
     }
 
-    /// Gives the parser the element that it wants: an HTML element of `wanted`'s document that is in no tree and has no attributes, such as a constructor made.
-    /// The parser gives it the attributes of its tag and puts it into its place. `InvalidNode` for another, or if none is wanted.
-    pub fn give(&mut self, dom: &Dom, element: NodeId) -> Result<(), HtmlError> {
+    /// Gives the parser the element that it wants: an HTML element of `wanted`'s document that is in no tree, such as a constructor made. The parser puts it into
+    /// its place. Without `has_attributes` the element has none, and the parser gives it those of its tag before; with it the program has given it
+    /// `Wanted::attributes`, and what became of them since is as it is to be. `InvalidNode` for another element, or if none is wanted.
+    pub fn give(&mut self, dom: &Dom, element: NodeId, has_attributes: bool) -> Result<(), HtmlError> {
         let Some(wanted) = &self.tree.wanted else { return Err(HtmlError::InvalidNode) };
         let Ok(node) = dom.node(element) else { return Err(HtmlError::InvalidNode) };
         let is_fit = match node.element() {
-            Some(made) => made.namespace.is_html() && made.local == wanted.local && made.attributes.len() == 0,
+            Some(made) => made.namespace.is_html() && made.local == wanted.local && (has_attributes || made.attributes.len() == 0),
             None => false,
         };
         if !is_fit || node.parent.is_some() || node.document != wanted.document {
             return Err(HtmlError::InvalidNode);
         }
-        self.tree.given = Some(element);
+        self.tree.given = Some((element, has_attributes));
         Ok(())
     }
 

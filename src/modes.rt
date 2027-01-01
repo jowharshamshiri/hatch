@@ -554,7 +554,6 @@ impl TreeBuilder {
             }
             Tok::Start(t) if tag_is(&t.name, b"template") => {
                 let around = self.current_node()?;
-                let is_root = self.open.first() == Some(&around);
                 // It comes before what the rest of this changes, since the parser may stop here and begin again; it sees nothing of that.
                 let intended = self.appropriate_place(dom, None)?.parent;
                 let template = self.create_element_for(dom, t, Namespace::Html, intended, TreeBuilder::html_attributes(t), name::ascii(b"template"))?;
@@ -566,7 +565,8 @@ impl TreeBuilder {
                 self.push_open(template)?;
                 let shadow = shadow_init(t);
                 if let Some(init) = shadow {
-                    if self.shadow_roots && !is_root && dom.shadow_root(around)?.is_none() {
+                    // The topmost element, which has to get the template, is an `html`: no host.
+                    if self.shadow_roots && dom.shadow_root(around)?.is_none() {
                         match dom.attach_shadow(around, init) {
                             Ok(root) => {
                                 dom.set_declarative(root, true)?;

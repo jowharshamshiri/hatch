@@ -156,7 +156,8 @@ mutant caption-marker trees modes.rt '                self.active.push(Entry::Ma
                 self.mode = Mode::InCaption;' '                self.insert_html_element(dom, t)?;
                 self.mode = Mode::InCaption;'
 mutant template-col trees modes.rt 'Tok::Start(t) if tag_is(&t.name, b"col") => Ok(self.switch_template_mode(Mode::InColumnGroup)),' 'Tok::Start(t) if tag_is(&t.name, b"col") => Ok(self.switch_template_mode(Mode::InTable)),'
-mutant template-loose a_template_fills_the_place_of_its_name modes.rt '                        self.loose.push(template);' ''
+mutant template-loose a_template_fills_the_place_of_its_name modes.rt '                        self.loose.push(template);
+                        self.template_modes.pop();' '                        self.template_modes.pop();'
 mutant merge-limit an_element_has_so_many_attributes modes.rt 'if attributes.len() >= MAX_ATTRIBUTES {' 'if false {'
 mutant merge-present trees modes.rt '                    present = true;' ''
 mutant svg-names trees modes.rt '                                local = name::ascii(to);' ''
@@ -223,6 +224,21 @@ mutant write-attr-node what_is_written write.rt '    if given.is_attr() {
         return Err(HtmlError::InvalidNode);
     }
     if given.is_document()' '    if given.is_document()'
+
+# Shadow roots and custom elements.
+mutant shadow-mode a_template_declares_the_shadow_root_of_the_element_around_it modes.rt '    if !is_open && !is_ignoring_case(mode, b"closed") {' '    if false {'
+mutant shadow-off a_template_declares_the_shadow_root_of_the_element_around_it modes.rt 'if self.shadow_roots && dom' 'if dom'
+mutant shadow-second a_template_declares_the_shadow_root_of_the_element_around_it modes.rt ' && dom.shadow_root(around)?.is_none() {' ' {'
+mutant shadow-into a_template_declares_the_shadow_root_of_the_element_around_it modes.rt 'state.insertion_target = Some(root);' ''
+mutant shadow-declarative a_declared_root_knows_that_it_is_and_leaves_its_template_out modes.rt 'dom.set_declarative(root, true)?;' ''
+mutant custom-foreign the_program_makes_the_elements_that_may_be_custom tree.rt 'let may_be_custom = is_html && (' 'let may_be_custom = ('
+mutant custom-copy the_program_makes_the_elements_that_may_be_custom tree.rt 'if may_be_custom && self.asks && !self.is_copying &&' 'if may_be_custom && self.asks &&'
+mutant custom-given the_program_makes_the_elements_that_may_be_custom tree.rt 'if may_be_custom && !self.is_copying { self.given.take() } else { None }' 'if false { self.given.take() } else { None }'
+mutant custom-attributes the_program_makes_the_elements_that_may_be_custom tree.rt '        if !has_attributes {' '        if true {'
+mutant custom-any the_program_makes_the_elements_that_may_be_custom parser.rt 'made.namespace.is_html() && made.local == wanted.local' 'made.namespace.is_html()'
+mutant is-value an_is_value_is_kept_and_written tree.rt 'dom.set_is(plain, is)?;' ''
+mutant write-is an_is_value_is_kept_and_written write.rt 'if dom.attribute_index_by_name(current, &name::ascii(b"is"))?.is_none() {' 'if true {'
+mutant write-shown a_template_declares_the_shadow_root_of_the_element_around_it write.rt '(data.init.manual_slots, b" shadowrootslotassignment' '(false, b" shadowrootslotassignment'
 
 status=0
 (cd "$work" && "$root/tools/bazel.sh" test --keep_going --build_tests_only=false --jobs="${JOBS:-4}" --test_output=errors //...) > "$work/build.log" 2>&1 || status=$?
