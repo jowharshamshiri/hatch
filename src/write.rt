@@ -6,7 +6,7 @@
 use crate::chars::{code_points, string};
 use crate::error::HtmlError;
 use nest::name::{self, DomString, Namespace};
-use nest::node::{Dom, Exception, Kind, NodeId};
+use nest::node::{Dom, Exception, Kind, NodeId, ShadowRoot};
 use std::string::String;
 use std::vec::Vec;
 
@@ -30,14 +30,34 @@ pub fn write_utf16(dom: &Dom, node: NodeId, scripting: bool) -> Result<DomString
     if given.is_attr() {
         return Err(HtmlError::InvalidNode);
     }
-    if given.is_document() || given.is_fragment() {
+    if given.is_document() || given.is_fragment() || given.is_shadow_root() {
         return write_children_utf16(dom, node, scripting);
     }
-    write_list(dom, &[node], scripting)
+    write_list(dom, &[node], scripting, Shown { serializable: false, roots: &[] })
 }
 
 /// `write_children` in UTF-16, as `write_utf16` is.
 pub fn write_children_utf16(dom: &Dom, node: NodeId, scripting: bool) -> Result<DomString, HtmlError> {
+    write_shown(dom, node, scripting, Shown { serializable: false, roots: &[] })
+}
+
+/// Which shadow roots are written, each as the `template` that declares it.
+#[derive(Clone, Copy)]
+pub struct Shown<'a> {
+    /// Those that are serializable.
+    pub serializable: bool,
+    /// These, whatever they are.
+    pub roots: &'a [NodeId],
+}
+
+impl<'a> Shown<'a> {
+    fn has(&self, root: NodeId, data: &ShadowRoot) -> bool {
+        (self.serializable && data.init.serializable) || self.roots.contains(&root)
+    }
+}
+
+/// `write_children_utf16` with shadow roots, that of `node` itself among them: `getHTML()`.
+pub fn write_shown(dom: &Dom, node: NodeId, scripting: bool, shown: Shown<'_>) -> Result<DomString, HtmlError> {
     let Ok(given) = dom.node(node) else { return Err(HtmlError::InvalidNode) };
     if given.is_attr() {
         return Err(HtmlError::InvalidNode);
@@ -52,7 +72,19 @@ pub fn write_children_utf16(dom: &Dom, node: NodeId, scripting: bool) -> Result<
         },
         _ => node,
     };
-    write_list(dom, &dom.node(holder)?.children, scripting)
+    let mut nodes: Vec<NodeId> = Vec::new();
+    if let Some(root) = shown_root(dom, node, shown)? {
+        nodes.push(root);
+    }
+    nodes.extend_from_slice(&dom.node(holder)?.children);
+    write_list(dom, &nodes, scripting, shown)
+}
+
+/// The shadow root of a node, if it has one that is written.
+fn shown_root(dom: &Dom, node: NodeId, shown: Shown<'_>) -> Result<Option<NodeId>, HtmlError> {
+    let Some(element) = dom.node(node)?.element() else { return Ok(None) };
+    let Some(root) = element.shadow_root else { return Ok(None) };
+    Ok(if shown.has(root, dom.shadow_data(root)?) { Some(root) } else { None })
 }
 
 /// The element types whose serialization has no children and no end tag.
@@ -114,7 +146,7 @@ fn attribute_name(out: &mut DomString, a: &nest::node::Attribute) {
 }
 
 /// The serialization of the nodes in `nodes` and their descendants, as the children of a node serialize.
-fn write_list(dom: &Dom, nodes: &[NodeId], scripting: bool) -> Result<DomString, HtmlError> {
+fn write_list(dom: &Dom, nodes: &[NodeId], scripting: bool, shown: Shown<'_>) -> Result<DomString, HtmlError> {
     let mut out: DomString = Vec::new();
     // Work items: a node to open, or the end tag to close after an element's children.
     let mut work: Vec<(NodeId, bool)> = Vec::new();
@@ -148,6 +180,13 @@ fn write_list(dom: &Dom, nodes: &[NodeId], scripting: bool) -> Result<DomString,
                 }
                 out.push(0x3C);
                 out.extend_from_slice(&tag);
+                if let Some(is) = &e.is {
+                    if dom.attribute_index_by_name(current, &name::ascii(b"is"))?.is_none() {
+                        out.extend_from_slice(&name::ascii(b" is=\""));
+                        escape(&mut out, is, true);
+                        out.push(0x22);
+                    }
+                }
                 for a in &e.attributes {
                     out.push(0x20);
                     attribute_name(&mut out, a);
@@ -165,6 +204,28 @@ fn write_list(dom: &Dom, nodes: &[NodeId], scripting: bool) -> Result<DomString,
                     _ => current,
                 };
                 push_children(dom, children_of, &mut work)?;
+                if let Some(root) = shown_root(dom, current, shown)? {
+                    work.push((root, false));
+                }
+            }
+            Kind::ShadowRoot(data) => {
+                if closing {
+                    out.extend_from_slice(&name::ascii(b"</template>"));
+                    continue;
+                }
+                out.extend_from_slice(&name::ascii(if data.init.is_open { b"<template shadowrootmode=\"open\"" } else { b"<template shadowrootmode=\"closed\"" }));
+                let said: [(bool, &[u8]); 4] = [
+                    (data.init.delegates_focus, b" shadowrootdelegatesfocus=\"\""), (data.init.serializable, b" shadowrootserializable=\"\""),
+                    (data.init.manual_slots, b" shadowrootslotassignment=\"manual\""), (data.init.clonable, b" shadowrootclonable=\"\""),
+                ];
+                for (is_so, text) in said {
+                    if is_so {
+                        out.extend_from_slice(&name::ascii(text));
+                    }
+                }
+                out.push(0x3E);
+                work.push((current, true));
+                push_children(dom, current, &mut work)?;
             }
             Kind::Text(data) | Kind::Cdata(data) => {
                 let literal = match n.parent {

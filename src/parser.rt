@@ -9,7 +9,7 @@ use crate::error::HtmlError;
 use crate::input::Input;
 use crate::machine::{Machine, State, Tag, Token};
 use crate::tree::{Flow, Location, Mode, Tok, TreeBuilder, insert, is_html_encoding, made, tag_is};
-use nest::name::{self, Namespace};
+use nest::name::{self, DomString, Namespace};
 use nest::node::{Dom, Exception, Kind, NodeId, ScriptState};
 use std::string::String;
 use std::vec::Vec;
@@ -21,11 +21,13 @@ pub struct Options {
     run_scripts: bool,
     srcdoc: bool,
     pause_in_scripts: bool,
+    shadow_roots: bool,
+    ask_for_custom: bool,
 }
 
 impl Options {
     pub fn new() -> Options {
-        Options { scripting: false, run_scripts: false, srcdoc: false, pause_in_scripts: false }
+        Options { scripting: false, run_scripts: false, srcdoc: false, pause_in_scripts: false, shadow_roots: false, ask_for_custom: false }
     }
 
     /// Whether the program runs scripts. Then what is in `noscript` is text, and else it is markup. hatch itself runs none.
@@ -49,6 +51,18 @@ impl Options {
     pub fn pause_in_scripts(self, on: bool) -> Options {
         Options { pause_in_scripts: on, ..self }
     }
+
+    /// Whether a `template` with `shadowrootmode` gives the element around it a shadow root ("allow declarative shadow roots"), as a browser has it for the
+    /// documents it loads. Else it is a template.
+    pub fn shadow_roots(self, on: bool) -> Options {
+        Options { shadow_roots: on, ..self }
+    }
+
+    /// Whether the parser of a document stops, with `Progress::Custom`, before it makes an element that may be a custom one: an HTML element whose name may
+    /// be a custom element's, or with an `is` attribute. This is for a browser, whose constructor makes it then.
+    pub fn ask_for_custom(self, on: bool) -> Options {
+        Options { ask_for_custom: on, ..self }
+    }
 }
 
 /// How far a parser came.
@@ -60,10 +74,23 @@ pub enum Progress {
     NeedInput,
     /// The end of this `script` element. Do with it what is to be done, then call `script_done`.
     Script(NodeId),
+    /// An element that may be a custom one is to be made, as `Options::ask_for_custom` says: `wanted` tells which. Call `give` with it, or go on without, and
+    /// the parser makes it.
+    Custom,
     /// The parser stopped within a token, as `Options::pause_in_scripts` says. Call it again to go on.
     Paused,
     /// The whole input is read.
     Done,
+}
+
+/// An element that may be a custom one, which the parser is about to make.
+#[derive(Clone, Debug, PartialEq, Eq, Drop)]
+pub struct Wanted {
+    /// The document that it is for, which may be that of a template's contents.
+    pub document: NodeId,
+    pub local: DomString,
+    /// The value of its `is` attribute.
+    pub is: Option<DomString>,
 }
 
 /// What a parser for a fragment has beside.
@@ -100,6 +127,8 @@ impl Parser {
         tree.scripting_disabled = !options.scripting;
         tree.srcdoc = options.srcdoc;
         tree.pauses = options.pause_in_scripts;
+        tree.shadow_roots = options.shadow_roots;
+        tree.asks = options.ask_for_custom;
         Parser { input: Input::new(), machine: Machine::new(), tree, fragment: None, stopped: false, failed: None, encoding: None, held: None }
     }
 
@@ -115,6 +144,27 @@ impl Parser {
                 Err(error)
             }
         }
+    }
+
+    /// The element that the parser is about to make, after `Progress::Custom`.
+    pub fn wanted(&self) -> Option<&Wanted> {
+        self.tree.wanted.as_ref()
+    }
+
+    /// Gives the parser the element that it wants: an HTML element of `wanted`'s document that is in no tree and has no attributes, such as a constructor made.
+    /// The parser gives it the attributes of its tag and puts it into its place. `InvalidNode` for another, or if none is wanted.
+    pub fn give(&mut self, dom: &Dom, element: NodeId) -> Result<(), HtmlError> {
+        let Some(wanted) = &self.tree.wanted else { return Err(HtmlError::InvalidNode) };
+        let Ok(node) = dom.node(element) else { return Err(HtmlError::InvalidNode) };
+        let is_fit = match node.element() {
+            Some(made) => made.namespace.is_html() && made.local == wanted.local && made.attributes.len() == 0,
+            None => false,
+        };
+        if !is_fit || node.parent.is_some() || node.document != wanted.document {
+            return Err(HtmlError::InvalidNode);
+        }
+        self.tree.given = Some(element);
+        Ok(())
     }
 
     /// Adds bytes of UTF-8, cut anywhere. A wrong sequence becomes U+FFFD, and a byte order mark that the input begins with is
@@ -232,7 +282,20 @@ impl Parser {
 
     /// Handles a token that is no character, or goes on with the one that the parser paused in.
     fn handle_whole(&mut self, dom: &mut Dom, token: Tok) -> Result<Progress, HtmlError> {
-        let flow = self.tree.process(dom, &token)?;
+        let flow = match self.tree.process(dom, &token) {
+            Ok(flow) => flow,
+            Err(error) => {
+                if !self.tree.is_asking {
+                    return Err(error);
+                }
+                // What was done for the token so far is not done again: nothing of it is left to do.
+                self.tree.is_asking = false;
+                self.tree.foster = false;
+                self.held = Some(token);
+                return Ok(Progress::Custom);
+            }
+        };
+        self.tree.wanted = None;
         if flow == Flow::Pause {
             self.held = Some(token);
             return Ok(Progress::Paused);
@@ -467,7 +530,7 @@ fn release_script(dom: &mut Dom, script: NodeId) -> Result<(), HtmlError> {
     Ok(())
 }
 
-/// "Initialize an HTML fragment parser", without declarative shadow roots.
+/// "Initialize an HTML fragment parser".
 fn fragment_parser(dom: &mut Dom, context: NodeId, target: NodeId, options: Options) -> Result<Parser, HtmlError> {
     let context_document = dom.node(context)?.document;
     let temp = made(dom.create_document(true, b"text/html"))?;
@@ -477,6 +540,8 @@ fn fragment_parser(dom: &mut Dom, context: NodeId, target: NodeId, options: Opti
     let mut parser = Parser::new(temp, options);
     parser.fragment = Some(Fragment { temporary: temp, fragment, target });
     parser.tree.context = Some(context);
+    // A fragment's elements are made plain, and upgraded by the program.
+    parser.tree.asks = false;
     parser.tree.script_target_is_document = !options.run_scripts;
     let e = dom.element(context)?;
     if e.namespace.is_html() {
@@ -572,7 +637,7 @@ fn finish(dom: &mut Dom, parser: &mut Parser, bytes: &[u8]) -> Result<(), HtmlEr
                 return Ok(());
             }
             Progress::Script(_) => parser.script_done()?,
-            Progress::Token | Progress::NeedInput | Progress::Paused => return Err(HtmlError::Tree(Exception::Corrupt)),
+            Progress::Token | Progress::NeedInput | Progress::Custom | Progress::Paused => return Err(HtmlError::Tree(Exception::Corrupt)),
         }
     }
     Err(HtmlError::Tree(Exception::Corrupt))

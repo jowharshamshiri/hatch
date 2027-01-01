@@ -13,6 +13,7 @@
 use crate::chars::utf16;
 use crate::error::HtmlError;
 use crate::machine::{Attribute, Doctype, State, Tag};
+use crate::parser::Wanted;
 use crate::{MAX_COPIED, MAX_OPEN, MAX_PATCHING};
 use nest::name::{self, DomString, Namespace};
 use nest::node::{Attribute as DomAttribute, Dom, Exception, MAX_DEPTH, Mode as QuirksMode, NodeId};
@@ -159,6 +160,16 @@ pub(crate) struct TreeBuilder {
     pub(crate) patching: usize,
     /// Nodes that were made and have no place in the tree, and those that were taken out of it.
     pub(crate) loose: Vec<NodeId>,
+    /// Whether a `template` with `shadowrootmode` makes a shadow root.
+    pub(crate) shadow_roots: bool,
+    /// Whether the program makes elements that may be custom ones.
+    pub(crate) asks: bool,
+    /// The one that it is asked for, whether the token waits for the answer, and the answer.
+    pub(crate) wanted: Option<Wanted>,
+    pub(crate) is_asking: bool,
+    pub(crate) given: Option<NodeId>,
+    /// A formatting element is made once more, which is no time to stop.
+    pub(crate) is_copying: bool,
 }
 
 pub(crate) fn tag_is(name: &[u32], literal: &[u8]) -> bool {
@@ -287,6 +298,12 @@ impl TreeBuilder {
             copying: MAX_COPIED,
             patching: MAX_PATCHING,
             loose: Vec::new(),
+            shadow_roots: false,
+            asks: false,
+            wanted: None,
+            is_asking: false,
+            given: None,
+            is_copying: false,
         }
     }
 
@@ -945,7 +962,10 @@ impl TreeBuilder {
         let end = self.active.len();
         while at < end {
             let tag = self.active_tag(at)?;
-            let element = self.insert_html_element(dom, &tag)?;
+            self.is_copying = true;
+            let made = self.insert_html_element(dom, &tag);
+            self.is_copying = false;
+            let element = made?;
             self.renew_active(at, element)?;
             at += 1;
             // Foster parenting may put an element into a script, which runs then, before what the token has yet to do. What led
@@ -1062,7 +1082,30 @@ impl TreeBuilder {
         }
         let is_annotation = namespace == Namespace::MathMl && name::is(&local, b"annotation-xml");
         let is_html = namespace.is_html();
-        let element = made(dom.create_element(document, namespace, None, local))?;
+        let mut is: Option<DomString> = None;
+        if is_html {
+            for a in &tag.attributes {
+                if tag_is(&a.name, b"is") {
+                    is = Some(utf16(&a.value));
+                }
+            }
+        }
+        let may_be_custom = is_html && (is.is_some() || name::is_valid_custom_element_name(&local));
+        if may_be_custom && self.asks && !self.is_copying && self.wanted.is_none() {
+            self.wanted = Some(Wanted { document, local, is });
+            self.is_asking = true;
+            return Err(HtmlError::Tree(Exception::InvalidState));
+        }
+        let element = match if may_be_custom && !self.is_copying { self.given.take() } else { None } {
+            Some(given) => given,
+            None => {
+                let plain = made(dom.create_element(document, namespace, None, local))?;
+                if is.is_some() {
+                    dom.set_is(plain, is)?;
+                }
+                plain
+            }
+        };
         for a in attributes {
             dom.append_attribute(element, a)?;
         }
@@ -1515,7 +1558,10 @@ impl TreeBuilder {
                 };
                 let tag = self.active_tag(ai)?;
                 let attributes = TreeBuilder::html_attributes(&tag);
-                let new_element = self.create_element_for(dom, &tag, Namespace::Html, common_ancestor, attributes, utf16(&tag.name))?;
+                self.is_copying = true;
+                let made = self.create_element_for(dom, &tag, Namespace::Html, common_ancestor, attributes, utf16(&tag.name));
+                self.is_copying = false;
+                let new_element = made?;
                 self.renew_active(ai, new_element)?;
                 match self.open.get_mut(node_index) {
                     Some(slot) => *slot = new_element,
@@ -1551,7 +1597,10 @@ impl TreeBuilder {
             let Some(fi) = self.active_index(formatting) else { return Err(HtmlError::Tree(Exception::Corrupt)) };
             let formatting_tag = self.active_tag(fi)?;
             let attributes = TreeBuilder::html_attributes(&formatting_tag);
-            let new_element = self.create_element_for(dom, &formatting_tag, Namespace::Html, furthest_block, attributes, utf16(&formatting_tag.name))?;
+            self.is_copying = true;
+            let made = self.create_element_for(dom, &formatting_tag, Namespace::Html, furthest_block, attributes, utf16(&formatting_tag.name));
+            self.is_copying = false;
+            let new_element = made?;
             self.renew_active(fi, new_element)?;
             if fi >= self.active.len() {
                 return Err(HtmlError::Tree(Exception::Corrupt));

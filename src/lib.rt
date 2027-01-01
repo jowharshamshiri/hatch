@@ -27,8 +27,8 @@ mod tree;
 mod write;
 
 pub use error::HtmlError;
-pub use parser::{Options, Parser, Progress, encoding_of_content, parse, parse_fragment};
-pub use write::{write, write_children, write_children_utf16, write_utf16};
+pub use parser::{Options, Parser, Progress, Wanted, encoding_of_content, parse, parse_fragment};
+pub use write::{Shown, write, write_children, write_children_utf16, write_shown, write_utf16};
 
 /// How many attributes an element may have. A tag's count with those of a name that it has already.
 pub const MAX_ATTRIBUTES: usize = 1024;

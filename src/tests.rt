@@ -5,8 +5,8 @@
 //! `conformance/`.
 
 use crate::tokenizer::{Text, Token, Tokenizer};
-use crate::{HtmlError, MAX_ATTRIBUTES, MAX_OPEN, Options, Parser, Progress, encoding_of_content, parse, parse_fragment, write, write_children,
-    write_children_utf16, write_utf16};
+use crate::{HtmlError, MAX_ATTRIBUTES, MAX_OPEN, Options, Parser, Progress, Shown, encoding_of_content, parse, parse_fragment, write, write_children,
+    write_children_utf16, write_shown, write_utf16};
 use nest::name::{self, DomString, Namespace};
 use nest::node::{Attribute, Dom, Kind, MAX_DEPTH, Mode, NodeId, ScriptState};
 use std::string::String;
@@ -108,7 +108,7 @@ fn in_pieces(dom: &mut Dom, pieces: &[&[u8]], options: Options) -> NodeId {
                 }
                 given = given.saturating_add(1);
             }
-            Progress::Token | Progress::Paused => panic!("neither was asked for"),
+            Progress::Token | Progress::Custom | Progress::Paused => panic!("neither was asked for"),
         }
     }
 }
@@ -205,7 +205,7 @@ fn read(dom: &mut Dom, pieces: &[&[u8]]) -> Result<NodeId, HtmlError> {
             },
             Progress::Script(_) => parser.script_done()?,
             Progress::Done => return Ok(document),
-            Progress::Token | Progress::Paused => {}
+            Progress::Token | Progress::Custom | Progress::Paused => {}
         }
         dom.take_effects();
     }
@@ -1155,4 +1155,147 @@ fn errors_say_what_is_wrong() {
     let text = HtmlError::TooDeep.to_string();
     assert!(text == "the document's elements are nested too deep");
     assert!(HtmlError::Tree(nest::node::Exception::Stale) == HtmlError::from(nest::node::Exception::Stale));
+}
+
+// ---- Shadow roots and custom elements
+
+/// A document read with these options, whatever it stops for.
+#[partial]
+fn read_with(dom: &mut Dom, options: Options, html: &[u8]) -> NodeId {
+    let document = dom.create_document(true, b"text/html").ok().unwrap();
+    let mut parser = Parser::new(document, options);
+    parser.feed(html).ok().unwrap();
+    parser.end();
+    loop {
+        match parser.run(dom).ok().unwrap() {
+            Progress::Done => return document,
+            Progress::Script(_) => parser.script_done().ok().unwrap(),
+            Progress::Custom => {}
+            _ => assert!(false),
+        }
+    }
+}
+
+/// All of a document's body with its shadow roots.
+#[partial]
+fn whole(dom: &Dom, document: NodeId) -> String {
+    let mut roots: Vec<NodeId> = Vec::new();
+    for node in dom.shadow_including_subtree(document).ok().unwrap() {
+        if dom.node(node).ok().unwrap().is_shadow_root() {
+            roots.push(node);
+        }
+    }
+    let html = dom.document_element(document).ok().unwrap().unwrap();
+    let body = dom.last_child(html).ok().unwrap().unwrap();
+    String::from_utf16_lossy(&write_shown(dom, body, false, Shown { serializable: false, roots: &roots }).ok().unwrap())
+}
+
+#[test]
+#[partial]
+fn a_template_declares_the_shadow_root_of_the_element_around_it() {
+    let declares = |html: &[u8], wanted: &str| {
+        let mut dom = Dom::new();
+        let document = read_with(&mut dom, Options::new().shadow_roots(true), html);
+        let got = whole(&dom, document);
+        if got.as_str() != wanted {
+            eprintln!("{got}");
+            panic!("another tree")
+        }
+    };
+    declares(b"<body><div>a<template shadowrootmode=open><p>b<slot></slot></template>c</div>d",
+        "<div><template shadowrootmode=\"open\"><p>b<slot></slot></p></template>ac</div>d");
+    declares(b"<body><x-a><template shadowrootmode=CLOSED shadowrootclonable shadowrootserializable shadowrootdelegatesfocus shadowrootslotassignment=manual></template></x-a>",
+        "<x-a><template shadowrootmode=\"closed\" shadowrootdelegatesfocus=\"\" shadowrootserializable=\"\" shadowrootslotassignment=\"manual\" shadowrootclonable=\"\"></template></x-a>");
+    // One within another that the input ends in, where a row goes as in any template.
+    declares(b"<body><div><template shadowrootmode=open><section><template shadowrootmode=closed><tr><td>x</template></section>",
+        "<div><template shadowrootmode=\"open\"><section><template shadowrootmode=\"closed\"><tr><td>x</td></tr></template></section></template></div>");
+    // The second of a host, one of an element that may have none, and one of no mode are templates.
+    declares(b"<body><div><template shadowrootmode=open></template><template shadowrootmode=open>a</template></div>",
+        "<div><template shadowrootmode=\"open\"></template><template shadowrootmode=\"open\">a</template></div>");
+    declares(b"<body><button><template shadowrootmode=open>a</template></button><div><template shadowrootmode=x>b</template></div>",
+        "<button><template shadowrootmode=\"open\">a</template></button><div><template shadowrootmode=\"x\">b</template></div>");
+    let mut dom = Dom::new();
+    let document = read_with(&mut dom, Options::new(), b"<body><div><template shadowrootmode=open>a</template></div>");
+    let div = dom.elements_by_tag_name(document, &name::ascii(b"div")).ok().unwrap().first().copied().unwrap();
+    assert!(dom.shadow_root(div) == Ok(None) && dom.children(div).ok().unwrap().len() == 1);
+}
+
+#[test]
+#[partial]
+fn a_declared_root_knows_that_it_is_and_leaves_its_template_out() {
+    let mut dom = Dom::new();
+    let document = dom.create_document(true, b"text/html").ok().unwrap();
+    let mut parser = Parser::new(document, Options::new().shadow_roots(true));
+    parser.feed(b"<div><template shadowrootmode=open><form id=f></form><input></template></div>").ok().unwrap();
+    parser.end();
+    assert!(parser.run(&mut dom) == Ok(Progress::Done) && parser.left_out().len() == 1);
+    let div = dom.elements_by_tag_name(document, &name::ascii(b"div")).ok().unwrap().first().copied().unwrap();
+    let root = dom.shadow_root(div).ok().unwrap().unwrap();
+    let data = dom.shadow_data(root).ok().unwrap();
+    assert!(data.declarative && data.for_internals && dom.children(root).ok().unwrap().len() == 2 && dom.node_document(root) == Ok(document));
+    // A fragment has them too, within its own elements and not for its context.
+    let options = Options::new().shadow_roots(true);
+    let mut parser = Parser::for_fragment(&mut dom, div, options).ok().unwrap();
+    parser.feed(b"<template shadowrootmode=open>a</template><p><template shadowrootmode=open>b</template></p>").ok().unwrap();
+    parser.end();
+    assert!(parser.run(&mut dom) == Ok(Progress::Done));
+    let fragment = parser.into_fragment(&mut dom).ok().unwrap();
+    let parts = dom.children(fragment).ok().unwrap().clone();
+    let (first, second) = (parts.first().copied().unwrap(), parts.last().copied().unwrap());
+    assert!(parts.len() == 2 && dom.node(first).ok().unwrap().is_html_element(b"template") && dom.shadow_root(second).ok().unwrap().is_some());
+}
+
+#[test]
+#[partial]
+fn the_program_makes_the_elements_that_may_be_custom() {
+    let mut dom = Dom::new();
+    let document = dom.create_document(true, b"text/html").ok().unwrap();
+    let mut parser = Parser::new(document, Options::new().ask_for_custom(true));
+    parser.feed(b"<p>a<b><x-a k=v>c</x-a><input is=x-i><template is=x-t><x-b></x-b></template><svg><x-c></x-c></svg><table><x-d></x-d></table><u is=x-u>d<p>e").ok().unwrap();
+    parser.end();
+    let mut seen: Vec<(DomString, Option<DomString>, bool)> = Vec::new();
+    let mut mine: Vec<NodeId> = Vec::new();
+    loop {
+        match parser.run(&mut dom).ok().unwrap() {
+            Progress::Done => break,
+            Progress::Custom => {
+                let wanted = parser.wanted().unwrap().clone();
+                // Nothing of it is in the tree yet, and another kind of element is not taken.
+                let other = dom.create_element(wanted.document, Namespace::Html, None, name::ascii(b"q")).ok().unwrap();
+                assert!(parser.give(&dom, other) == Err(HtmlError::InvalidNode));
+                if name::is(&wanted.local, b"x-a") || name::is(&wanted.local, b"x-d") || name::is(&wanted.local, b"template") {
+                    let own = dom.create_element(wanted.document, Namespace::Html, None, wanted.local.clone()).ok().unwrap();
+                    assert!(parser.give(&dom, own) == Ok(()));
+                    mine.push(own);
+                }
+                seen.push((wanted.local, wanted.is, wanted.document == document));
+            }
+            _ => assert!(false),
+        }
+    }
+    let of = |local: &[u8], is: Option<&[u8]>, here: bool| (name::ascii(local), is.map(name::ascii), here);
+    assert!(seen == [of(b"x-a", None, true), of(b"input", Some(b"x-i"), true), of(b"template", Some(b"x-t"), true), of(b"x-b", None, false), of(b"x-d", None, true), of(b"u", Some(b"x-u"), true)]);
+    let got = whole(&dom, document);
+    let wanted = "<p>a<b><x-a k=\"v\">c</x-a><input is=\"x-i\"><template is=\"x-t\"><x-b></x-b></template><svg><x-c></x-c></svg><x-d></x-d><table></table><u is=\"x-u\">d</u></b></p><p><b><u is=\"x-u\">e</u></b></p>";
+    if got.as_str() != wanted {
+        eprintln!("{got}");
+        panic!("another tree")
+    }
+    for &own in &mine {
+        assert!(dom.node(own).ok().unwrap().parent.is_some());
+    }
+    assert!(parser.wanted().is_none());
+}
+
+#[test]
+#[partial]
+fn an_is_value_is_kept_and_written() {
+    let mut dom = Dom::new();
+    let document = read_with(&mut dom, Options::new(), b"<body><p is=x-p>a</p><svg is=x></svg>");
+    let p = dom.elements_by_tag_name(document, &name::ascii(b"p")).ok().unwrap().first().copied().unwrap();
+    assert!(dom.element(p).ok().unwrap().is.as_deref() == Some(&name::ascii(b"x-p")));
+    assert!(write(&dom, p).ok().unwrap().as_str() == "<p is=\"x-p\">a</p>");
+    dom.remove_attribute(p, &name::ascii(b"is")).ok().unwrap();
+    dom.set_attribute(p, &name::ascii(b"id"), name::ascii(b"i")).ok().unwrap();
+    assert!(write(&dom, p).ok().unwrap().as_str() == "<p is=\"x-p\" id=\"i\">a</p>");
 }

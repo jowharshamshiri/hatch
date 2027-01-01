@@ -16,7 +16,7 @@ use crate::tree::{
     FORMATTING, NESTING,
 };
 use nest::name::{self, Namespace};
-use nest::node::{Attribute as DomAttribute, Dom, Exception, Mode as QuirksMode, NodeId, ScriptState};
+use nest::node::{Attribute as DomAttribute, Dom, Exception, Mode as QuirksMode, NodeId, ScriptState, ShadowInit};
 use std::vec::Vec;
 
 const QUIRKY_PUBLIC_PREFIXES: [&[u8]; 55] = [
@@ -135,6 +135,25 @@ fn starts_with_ignoring_case(text: &[u32], prefix: &[u8]) -> bool {
 
 fn is_ignoring_case(text: &[u32], literal: &[u8]) -> bool {
     tag_is(&ascii_lower_chars(text), literal)
+}
+
+/// How the shadow root is attached that a `template` declares; None if it declares none.
+fn shadow_init(tag: &Tag) -> Option<ShadowInit> {
+    let mode = attribute_value(tag, b"shadowrootmode")?;
+    let is_open = is_ignoring_case(mode, b"open");
+    if !is_open && !is_ignoring_case(mode, b"closed") {
+        return None;
+    }
+    Some(ShadowInit {
+        is_open,
+        delegates_focus: has_attribute(tag, b"shadowrootdelegatesfocus"),
+        manual_slots: match attribute_value(tag, b"shadowrootslotassignment") {
+            Some(value) => is_ignoring_case(value, b"manual"),
+            None => false,
+        },
+        clonable: has_attribute(tag, b"shadowrootclonable"),
+        serializable: has_attribute(tag, b"shadowrootserializable"),
+    })
 }
 
 fn has_attribute(tag: &Tag, attribute: &[u8]) -> bool {
@@ -534,20 +553,38 @@ impl TreeBuilder {
                 Ok(Flow::Done)
             }
             Tok::Start(t) if tag_is(&t.name, b"template") => {
+                let around = self.current_node()?;
+                let is_root = self.open.first() == Some(&around);
+                // It comes before what the rest of this changes, since the parser may stop here and begin again; it sees nothing of that.
+                let intended = self.appropriate_place(dom, None)?.parent;
+                let template = self.create_element_for(dom, t, Namespace::Html, intended, TreeBuilder::html_attributes(t), name::ascii(b"template"))?;
                 self.active.push(Entry::Marker);
                 self.frameset_ok = false;
                 self.mode = Mode::InTemplate;
                 self.template_modes.push(Mode::InTemplate);
-                let intended = self.appropriate_place(dom, None)?.parent;
-                let template = self.create_element_for(dom, t, Namespace::Html, intended, TreeBuilder::html_attributes(t), name::ascii(b"template"))?;
                 let location = self.appropriate_place(dom, None)?;
                 self.push_open(template)?;
-                // There are no shadow trees: a template with shadowrootmode is a plain template.
-                let shadow = match attribute_value(t, b"shadowrootmode") {
-                    Some(v) => is_ignoring_case(v, b"open") || is_ignoring_case(v, b"closed"),
-                    None => false,
-                };
-                if !shadow && has_attribute(t, b"for") {
+                let shadow = shadow_init(t);
+                if let Some(init) = shadow {
+                    if self.shadow_roots && !is_root && dom.shadow_root(around)?.is_none() {
+                        match dom.attach_shadow(around, init) {
+                            Ok(root) => {
+                                dom.set_declarative(root, true)?;
+                                dom.set_for_internals(root, true)?;
+                                // What is in the template goes there, and the template nowhere.
+                                if let Some(state) = self.template_state_mut(template) {
+                                    state.insertion_target = Some(root);
+                                }
+                                self.loose.push(template);
+                                return Ok(Flow::Done);
+                            }
+                            Err(Exception::ResourceLimit) => return Err(HtmlError::TooManyNodes),
+                            // An element that may have no shadow root gets the template.
+                            Err(_) => {}
+                        }
+                    }
+                }
+                if shadow.is_none() && has_attribute(t, b"for") {
                     let adjusted = self.adjusted_location(dom, Some(location))?;
                     if let Some(r) = adjusted.before {
                         if dom.node(r)?.parent != Some(adjusted.parent) {
