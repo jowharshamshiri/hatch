@@ -10,10 +10,11 @@ rattle_library(
         "@ampersnake//:ampersnake",
         "@nest//:nest",
     ],
+    const_eval = True,
 )
 
 rattle_test(
     name = "hatch_test",
     crate = ":hatch",
 )
-# rack-generated sha256:c67a177919e317a8802a63dffd4682aa2b20747883f2ce5b1775095df9445d6c
+# rack-generated sha256:67700130d7c4a5c3eed2513bd674a97a2d410822a0d88317a27368408ba110de

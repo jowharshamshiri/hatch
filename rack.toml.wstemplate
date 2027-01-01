@@ -2,11 +2,12 @@ schema = 1
 name = "hatch"
 kind = "lib"
 version = "{{ project.version }}"
-toolchain = "0.27.376"
+toolchain = "0.33.440"
+const-eval = true
 description = "HTML read into a DOM tree by the HTML Standard's parser, whole documents, fragments or pieces, and trees written as HTML"
 homepage = "https://github.com/jowharshamshiri/hatch"
 license = "Apache-2.0"
 
 [dependencies]
 ampersnake = "0.3.71"
-nest = "0.10.167"
+nest = "0.11.171"
