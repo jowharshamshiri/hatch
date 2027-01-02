@@ -78,6 +78,7 @@ impl Parser {
     pub fn begin_script(&mut self);
     pub fn wanted(&self) -> Option<&Wanted>;
     pub fn give(&mut self, dom: &Dom, element: NodeId, has_attributes: bool) -> Result<(), HtmlError>;
+    pub fn custom_templates(&mut self, names: Rc<BTreeSet<DomString>>);   // the `is` values of custom elements that extend `template`: these fill no place
     pub fn open(&self) -> &[NodeId];
     pub fn position(&self) -> (u32, u32);
     pub fn declared_encoding(&self) -> Option<&str>;
@@ -291,7 +292,7 @@ use a `Parser`.
 - That pieces give what the whole gives: those tokens and trees are also read a character or a byte at a time, and one hard document is cut at each byte.
 - That the parser comes to the end. It counts its steps, and would give `Tree(Exception::Corrupt)` if they ran out.
 
-`tools/mutants.sh` breaks hatch in 130 places, one at a time, and a test or a case fails for each.
+`tools/mutants.sh` breaks hatch in 131 places, one at a time, and a test or a case fails for each.
 
 Rattle is experimental research software: a proof is checked by that toolchain, under the assumptions that the toolchain's proof report
 states. A program built with proofs off has only the tests.

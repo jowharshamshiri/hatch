@@ -123,6 +123,7 @@ mutant ark-sorted formatting_elements_are_alike_in_any_order_of_attributes tree.
 mutant ark-attributes formatting_elements_are_alike_in_any_order_of_attributes tree.rt 'if same_element && *other_sorted == sorted {' 'if same_element {'
 mutant innermost trees tree.rt 'if self.open.get(i) == Some(&node) {' 'if false {'
 mutant too-many-nodes a_full_store_is_refused_and_leaves_nothing tree.rt 'Err(Exception::ResourceLimit) => Err(HtmlError::TooManyNodes),' 'Err(Exception::ResourceLimit) => Err(HtmlError::TooDeep),'
+mutant patching-custom a_template_that_is_a_custom_element_fills_no_place tree.rt 'if is_custom || marker_name.len() == 0 {' 'if marker_name.len() == 0 {'
 mutant patching-limit looking_for_places_has_an_end tree.rt '        self.patching -= 1;' ''
 mutant patching-nested a_template_fills_the_place_of_its_name tree.rt 'nesting = nesting.saturating_add(1);' ''
 mutant patching-loose a_template_fills_the_place_of_its_name tree.rt '                dom.remove(n, false)?;

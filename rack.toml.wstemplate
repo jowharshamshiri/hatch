@@ -10,4 +10,4 @@ license = "Apache-2.0"
 
 [dependencies]
 ampersnake = "0.3.71"
-nest = "0.12.182"
+nest = "0.13.196"

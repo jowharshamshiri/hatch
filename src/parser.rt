@@ -11,6 +11,8 @@ use crate::machine::{Machine, State, Tag, Token};
 use crate::tree::{Flow, Location, Mode, Tok, TreeBuilder, insert, is_html_encoding, made, tag_is};
 use nest::name::{self, DomString, Namespace};
 use nest::node::{Attribute, Dom, Exception, Kind, NodeId, ScriptState};
+use std::collections::BTreeSet;
+use std::rc::Rc;
 use std::string::String;
 use std::vec::Vec;
 
@@ -169,6 +171,12 @@ impl Parser {
         }
         self.tree.given = Some((element, has_attributes));
         Ok(())
+    }
+
+    /// Says which `is` values are names of custom elements that extend `template`, in place of those said before: such a `<template for>` is an element as
+    /// others are and fills no place. Without it there are none. The set is shared, and not copied.
+    pub fn custom_templates(&mut self, names: Rc<BTreeSet<DomString>>) {
+        self.tree.custom_templates = names;
     }
 
     /// Adds bytes of UTF-8, cut anywhere. A wrong sequence becomes U+FFFD, and a byte order mark that the input begins with is

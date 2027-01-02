@@ -17,6 +17,8 @@ use crate::parser::Wanted;
 use crate::{MAX_COPIED, MAX_OPEN, MAX_PATCHING};
 use nest::name::{self, DomString, Namespace};
 use nest::node::{Attribute as DomAttribute, Dom, Exception, MAX_DEPTH, Mode as QuirksMode, NodeId};
+use std::collections::BTreeSet;
+use std::rc::Rc;
 use std::vec::Vec;
 
 /// The insertion modes.
@@ -164,6 +166,8 @@ pub(crate) struct TreeBuilder {
     pub(crate) shadow_roots: bool,
     /// Whether the program makes elements that may be custom ones.
     pub(crate) asks: bool,
+    /// The `is` values that are custom elements' which extend `template`.
+    pub(crate) custom_templates: Rc<BTreeSet<DomString>>,
     /// The one that it is asked for, whether the token waits for the answer, and the answer.
     pub(crate) wanted: Option<Wanted>,
     pub(crate) is_asking: bool,
@@ -300,6 +304,7 @@ impl TreeBuilder {
             loose: Vec::new(),
             shadow_roots: false,
             asks: false,
+            custom_templates: Rc::new(BTreeSet::new()),
             wanted: None,
             is_asking: false,
             given: None,
@@ -1408,7 +1413,11 @@ impl TreeBuilder {
     /// "Prepare content patching" given `scope` and `template`: whether the template patches the markers' range.
     pub(crate) fn prepare_content_patching(&mut self, dom: &mut Dom, scope: NodeId, template: NodeId) -> Result<bool, HtmlError> {
         let Some(marker_name) = dom.attribute_value(template, b"for")? else { return Err(HtmlError::Tree(Exception::Corrupt)) };
-        if marker_name.len() == 0 {
+        let is_custom = match &dom.element(template)?.is {
+            Some(is) => self.custom_templates.contains(is.as_slice()),
+            None => false,
+        };
+        if is_custom || marker_name.len() == 0 {
             return Ok(false);
         }
         let (start, end) = self.find_markers(dom, scope, &marker_name)?;

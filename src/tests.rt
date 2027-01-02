@@ -9,6 +9,8 @@ use crate::{HtmlError, MAX_ATTRIBUTES, MAX_OPEN, Options, Parser, Progress, Show
     write_children_utf16, write_shown, write_utf16};
 use nest::name::{self, DomString, Namespace};
 use nest::node::{Attribute, Dom, Kind, MAX_DEPTH, Mode, NodeId, ScriptState, ShadowInit};
+use std::collections::BTreeSet;
+use std::rc::Rc;
 use std::string::String;
 use std::vec::Vec;
 
@@ -642,6 +644,31 @@ fn a_template_fills_the_place_of_its_name() {
     // One place, and none.
     assert!(body(b"<p>a<?marker name='x'?>b</p><template for=x>1</template>") == "<p>a1b</p>");
     assert!(again(b"<template for=nothing>x</template>") == "<html><head><template for=\"nothing\">x</template></head><body></body></html>");
+}
+
+#[test]
+#[partial]
+fn a_template_that_is_a_custom_element_fills_no_place() {
+    let html: &[u8] = b"<p><?marker name='a'?><?marker name='b'?></p><template for=a is=x-known>1</template><template for=b is=x-other>2</template>";
+    for (names, wanted) in [(0, "<p>12</p>"), (1, "<p><?marker name='a'?>2</p><template for=\"a\" is=\"x-known\">1</template>")] {
+        // In a document, and in a fragment, whose elements are made without a question.
+        for whole in [true, false] {
+            let mut dom = Dom::new();
+            let document = dom.create_document(true, b"text/html").ok().unwrap();
+            let around = dom.create_element(document, Namespace::Html, None, name::ascii(b"div")).ok().unwrap();
+            let mut parser = if whole { Parser::new(document, Options::new()) } else { Parser::for_fragment(&mut dom, around, Options::new()).ok().unwrap() };
+            let mut known: BTreeSet<DomString> = BTreeSet::new();
+            for _ in 0..names {
+                known.insert(name::ascii(b"x-known"));
+            }
+            parser.custom_templates(Rc::new(known));
+            assert!(parser.feed(html).is_ok());
+            parser.end();
+            assert!(parser.run(&mut dom) == Ok(Progress::Done));
+            let written = if whole { write_children(&dom, part(&dom, document, 1)) } else { parser.into_fragment(&mut dom).and_then(|made| write(&dom, made)) };
+            assert!(written.ok().unwrap() == wanted);
+        }
+    }
 }
 
 #[test]
